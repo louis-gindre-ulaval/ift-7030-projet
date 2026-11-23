@@ -1,0 +1,8 @@
+data/raw/
+data/processed/
+data/synthetic/
+results/synthetic/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.pytest_cache/

@@ -1,0 +1,32 @@
+# Configuration unique du projet. Tous les scripts lisent ce fichier.
+seed: 42
+
+paths:
+  kaggle_dir: data/raw/kaggle            # day1/2/3_lactate_challenge.csv
+  gc_dir: data/raw/goldencheetah         # fichiers parquet de ajto/GoldenCheetah
+  processed_dir: data/processed
+  results_dir: results
+
+window:
+  length_s: 300          # fenêtre d'observation (s)
+  gc_stride_s: 60        # pas entre deux fenêtres Golden Cheetah (chevauchantes)
+  hr_target: last        # "last" = FC à la dernière seconde ; "mean10" = moyenne des 10 dernières s
+
+goldencheetah:
+  min_hr: 40
+  max_hr: 220
+  max_power: 2000
+  max_gap_fill_s: 5      # trous <= 5 s interpolés, au-delà la série est coupée
+  max_zero_frac: 0.5     # fenêtre rejetée si > 50 % de zéros de puissance (arrêts)
+  hr_norm: hrmax         # none | zscore | hrmax  (normalisation FC par athlète)
+  min_test_windows: 100  # un athlète avec moins de fenêtres reste toujours en entraînement
+
+kaggle:
+  sample_period_s: 60    # le lactate est prélevé une fois par minute (data card Kaggle)
+  label_mode: true_samples   # true_samples | dense (dense = étiquettes interpolées, pour démontrer la fuite)
+
+compat:
+  n_gc_windows: 3000     # échantillon de fenêtres GC pour l'analyse de compatibilité
+
+baselines:
+  ridge_alphas: [0.1, 1.0, 10.0, 100.0, 1000.0]
