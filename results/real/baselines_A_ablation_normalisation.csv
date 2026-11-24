@@ -1,0 +1,7 @@
+norm_FC,norm_puissance,MAE_moyenne,MAE_ridge,MAE_ridge_std,r_ridge
+none,none,15.228,11.962,3.292,0.743
+none,ref,15.228,12.664,4.363,0.735
+hrmax,none,16.435,15.18,5.279,0.683
+hrmax,ref,16.435,12.49,7.032,0.747
+zscore,none,15.216,14.914,6.193,0.674
+zscore,ref,15.216,10.691,3.346,0.747

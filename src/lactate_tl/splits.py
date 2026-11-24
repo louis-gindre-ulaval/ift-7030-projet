@@ -19,25 +19,64 @@ class Fold:
     test_idx: np.ndarray
 
 
-def leave_one_group_out(groups: np.ndarray, eligible_test: set | None = None) -> list[Fold]:
-    """Un pli par groupe. Les groupes hors `eligible_test` (trop petits) restent toujours en train."""
+def leave_one_group_out(groups: np.ndarray, eligible_test: set | None = None,
+                        test_mask: np.ndarray | None = None) -> list[Fold]:
+    """Un pli par groupe. Les groupes hors `eligible_test` (trop petits) restent toujours en train.
+
+    `test_mask` (optionnel) : seules les fenêtres où il vaut True peuvent être évaluées (ex. on exclut
+    les sorties de calibration de l'athlète de test). L'entraînement n'utilise jamais le groupe de test.
+    """
     groups = np.asarray(groups)
+    test_mask = np.ones(groups.size, bool) if test_mask is None else np.asarray(test_mask, bool)
     folds = []
     for g in np.unique(groups):
         if eligible_test is not None and g not in eligible_test:
             continue
-        test = np.flatnonzero(groups == g)
+        test = np.flatnonzero((groups == g) & test_mask)
         train = np.flatnonzero(groups != g)
-        folds.append(Fold(name=str(g), train_idx=train, test_idx=test))
+        if test.size:
+            folds.append(Fold(name=str(g), train_idx=train, test_idx=test))
     check_no_leakage(folds, groups)
     return folds
 
 
-def gc_athlete_folds(groups: np.ndarray, min_test_windows: int = 100) -> list[Fold]:
-    """Leave-one-athlete-out ; un athlète doit avoir >= min_test_windows fenêtres pour servir de test."""
-    names, counts = np.unique(groups, return_counts=True)
-    eligible = {n for n, c in zip(names, counts) if c >= min_test_windows}
-    return leave_one_group_out(groups, eligible)
+def count_disjoint_windows(groups: np.ndarray, rides: np.ndarray, t_end: np.ndarray,
+                           length: int = 300) -> dict[str, int]:
+    """Nombre de fenêtres DEUX À DEUX DISJOINTES par groupe (glouton, sortie par sortie).
+
+    Avec un pas de 60 s, une fenêtre de 300 s en chevauche 8 autres : compter les fenêtres chevauchantes
+    surestime d'environ 5× la quantité d'information indépendante d'un athlète.
+    """
+    groups, rides, t_end = np.asarray(groups), np.asarray(rides), np.asarray(t_end)
+    out: dict[str, int] = {str(g): 0 for g in np.unique(groups)}
+    order = np.lexsort((t_end, rides, groups))
+    last_key, last_end = None, None
+    for i in order:
+        key = (groups[i], rides[i])
+        if key != last_key or t_end[i] - last_end >= length:
+            out[str(groups[i])] += 1
+            last_key, last_end = key, t_end[i]
+    return out
+
+
+def testable_athletes(groups, rides, t_end, length: int = 300, min_test_windows: int = 100,
+                      test_mask: np.ndarray | None = None) -> dict[str, int]:
+    """Athlètes ayant au moins `min_test_windows` fenêtres disjointes ÉVALUABLES (hors calibration).
+
+    Utilisé à la fois par l'inventaire et par les expériences : un seul critère dans tout le projet.
+    """
+    groups, rides, t_end = np.asarray(groups), np.asarray(rides), np.asarray(t_end)
+    m = np.ones(groups.size, bool) if test_mask is None else np.asarray(test_mask, bool)
+    counts = count_disjoint_windows(groups[m], rides[m], t_end[m], length)
+    return {g: c for g, c in counts.items() if c >= min_test_windows}
+
+
+def gc_athlete_folds(groups: np.ndarray, rides: np.ndarray, t_end: np.ndarray, length: int = 300,
+                     min_test_windows: int = 100, test_mask: np.ndarray | None = None) -> list[Fold]:
+    """Leave-one-athlete-out. Un athlète sert de test s'il a >= min_test_windows fenêtres disjointes
+    hors calibration ; ses fenêtres de calibration ne sont jamais évaluées."""
+    eligible = set(testable_athletes(groups, rides, t_end, length, min_test_windows, test_mask))
+    return leave_one_group_out(groups, eligible, test_mask)
 
 
 def kaggle_session_folds(groups: np.ndarray) -> list[Fold]:

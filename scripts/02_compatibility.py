@@ -31,10 +31,12 @@ def main():
     _, kag, _ = get_kaggle(cfg, args.synthetic)
     gcw = get_gc_windows(cfg, args.synthetic)
     n = min(cfg["compat"]["n_gc_windows"], len(gcw))
-    X_gc = gcw.X[rng.choice(len(gcw), n, replace=False)]
+    sel = rng.choice(len(gcw), n, replace=False)
+    X_gc = gcw.X[sel]
+    rides_gc = np.char.add(np.char.add(gcw.groups[sel].astype(str), "/"), gcw.ride[sel].astype(str))
     X_kg = kag.X
 
-    rows = cosine_table(X_gc, X_kg, rng)
+    rows = cosine_table(X_gc, X_kg, rng, gc_rides=rides_gc)
     auc = domain_classifier_auc(X_gc, X_kg, seed=cfg["seed"])
     tab = pd.DataFrame(rows)
     tab.to_csv(out / "compatibilite.csv", index=False)
@@ -53,7 +55,7 @@ def main():
            f"Fenêtres Kaggle à plus de {zf:.0%} de zéros (repos) : {rest_kg}/{len(X_kg)} — "
            "ce type de fenêtre est EXCLU du préentraînement GC par le filtre max_zero_frac.",
            "",
-           "Lecture : si Kaggle→GC (plus proche voisin) ≈ GC→GC, chaque fenêtre Kaggle a un équivalent "
+           "Lecture : si Kaggle→GC (plus proche voisin) ≈ GC→GC (voisin pris dans une AUTRE sortie), chaque fenêtre Kaggle a un équivalent "
            "dans les données de préentraînement ; si l'AUC est proche de 1, un modèle distingue "
            "facilement les deux domaines."]
     (out / "compatibilite.txt").write_text("\n".join(txt) + "\n", encoding="utf-8")

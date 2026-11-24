@@ -44,28 +44,39 @@ def mean_cosine(A: np.ndarray, B: np.ndarray | None = None) -> tuple[float, floa
     return float(vals.mean()), float(vals.std())
 
 
-def nn_cosine(query: np.ndarray, ref: np.ndarray, exclude_self: bool = False) -> tuple[float, float]:
+def nn_cosine(query: np.ndarray, ref: np.ndarray, exclude_self: bool = False,
+              query_groups: np.ndarray | None = None, ref_groups: np.ndarray | None = None
+              ) -> tuple[float, float]:
     """Pour chaque fenêtre de `query`, cosinus avec sa fenêtre la plus proche dans `ref` (moyenne ± écart-type).
 
     Plus parlant que le cosinus moyen pour la question « les fenêtres Kaggle sont-elles couvertes par GC ? » :
     si Kaggle→GC ≈ GC→GC, chaque fenêtre Kaggle a un « sosie » dans les données de préentraînement.
+    Si `query_groups` et `ref_groups` sont donnés, un voisin du même groupe (même sortie) est interdit :
+    sinon, avec des fenêtres chevauchantes, le plus proche voisin GC→GC est souvent la même sortie
+    décalée de 60 s, ce qui gonfle artificiellement la similarité intra-GC.
     """
     S = _rownorm(np.asarray(query, float)) @ _rownorm(np.asarray(ref, float)).T
     if exclude_self:
         np.fill_diagonal(S, -np.inf)
+    if query_groups is not None and ref_groups is not None:
+        S[np.asarray(query_groups)[:, None] == np.asarray(ref_groups)[None, :]] = -np.inf
     best = S.max(1)
     return float(best.mean()), float(best.std())
 
 
-def cosine_table(X_gc: np.ndarray, X_kg: np.ndarray, rng: np.random.Generator, n_max: int = 2000) -> list[dict]:
+def cosine_table(X_gc: np.ndarray, X_kg: np.ndarray, rng: np.random.Generator, n_max: int = 2000,
+                 gc_rides: np.ndarray | None = None) -> list[dict]:
     """Intra-GC / intra-Kaggle / inter, en watts bruts et en forme (z-normalisée par fenêtre).
 
     Deux statistiques : cosinus moyen sur toutes les paires (demandé par le correcteur) et cosinus
     au plus proche voisin (couverture). En forme z-normalisée, le cosinus moyen est ≈ 0 par construction
     pour des fenêtres non alignées : seule la version « plus proche voisin » est informative.
+    `gc_rides` : identifiant de sortie de chaque fenêtre GC, pour interdire un voisin GC→GC de la même sortie.
     """
     if len(X_gc) > n_max:
-        X_gc = X_gc[rng.choice(len(X_gc), n_max, replace=False)]
+        sel = rng.choice(len(X_gc), n_max, replace=False)
+        X_gc = X_gc[sel]
+        gc_rides = None if gc_rides is None else np.asarray(gc_rides)[sel]
     rows = []
     for label, f in [("watts_bruts", lambda x: x), ("forme_z_normalisee", _znorm)]:
         A, B = f(np.asarray(X_gc, float)), f(np.asarray(X_kg, float))
@@ -73,7 +84,8 @@ def cosine_table(X_gc: np.ndarray, X_kg: np.ndarray, rng: np.random.Generator, n
             ("moyenne_paires", "intra_GoldenCheetah"): mean_cosine(A),
             ("moyenne_paires", "intra_Kaggle"): mean_cosine(B),
             ("moyenne_paires", "inter_GC_vs_Kaggle"): mean_cosine(A, B),
-            ("plus_proche_voisin", "GC_vers_GC"): nn_cosine(A, A, exclude_self=True),
+            ("plus_proche_voisin", "GC_vers_GC_autre_sortie"): nn_cosine(A, A, exclude_self=True,
+                                                                        query_groups=gc_rides, ref_groups=gc_rides),
             ("plus_proche_voisin", "Kaggle_vers_GC"): nn_cosine(B, A),
         }
         for (stat, comp), (m, s) in stats.items():

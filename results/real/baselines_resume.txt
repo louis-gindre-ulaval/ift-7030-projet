@@ -1,0 +1,53 @@
+A. Puissance -> FC (bpm), Golden Cheetah, leave-one-athlete-out (7 athlètes testés, 95712 fenêtres dont 77019 évaluées ; normalisation FC = zscore, puissance = ref ; statistiques sur les 20% premières sorties de chaque athlète, jamais évaluées)
+           modele  MAE_mean  MAE_std  RMSE_mean  RMSE_std  Pearson_r_mean  Pearson_r_std
+          moyenne    15.216    5.219     18.507     6.082             NaN            NaN
+ridge_indicateurs    10.691    3.346     13.165     3.964           0.747           0.14
+
+           modele                               pli_test     n    MAE   RMSE  Pearson_r
+ridge_indicateurs {000c6417-e1e4-497e-89e6-bb21e17ec355} 25923 15.439 18.934      0.815
+ridge_indicateurs {000db8a2-a1f6-42bd-8228-fdfae659f476}   912 13.126 15.794      0.769
+ridge_indicateurs {0030231e-2aac-4d34-bee0-98dd429d9a9d} 10820  9.812 12.143      0.846
+ridge_indicateurs {0031326c-e796-4f35-8f25-d3937edca90f} 10430  7.812  9.857      0.715
+ridge_indicateurs {004008a3-6b25-496e-b8f9-c6c9c877bb46}  1507  6.422  7.987      0.776
+ridge_indicateurs {004d4e6e-2a19-4876-975e-9f23e9e907fc} 26079  8.765 11.012      0.860
+ridge_indicateurs {01370bf7-49ba-4321-be5b-c4140ae7fe5c}  1348 13.463 16.431      0.451
+
+A'. Ablation de la normalisation (MAE en bpm, moyenne entre athlètes testés, mêmes plis)
+norm_FC norm_puissance  MAE_moyenne  MAE_ridge  MAE_ridge_std  r_ridge
+   none           none       15.228     11.962          3.292    0.743
+   none            ref       15.228     12.664          4.363    0.735
+  hrmax           none       16.435     15.180          5.279    0.683
+  hrmax            ref       16.435     12.490          7.032    0.747
+ zscore           none       15.216     14.914          6.193    0.674
+ zscore            ref       15.216     10.691          3.346    0.747
+
+B. Transfert zéro-coup de la tâche FC : entraîné sur tout GC, testé sur la FC Kaggle (bpm) ; calibration du sujet sur les deux autres séances
+           modele seance   n    MAE   RMSE  Pearson_r
+          moyenne   day1 294 22.555 27.369        NaN
+ridge_indicateurs   day1 294 12.000 14.222      0.941
+          moyenne   day2 288 17.496 21.002        NaN
+ridge_indicateurs   day2 288  8.725 11.862      0.907
+          moyenne   day3 211 22.531 27.027        NaN
+ridge_indicateurs   day3 211  7.443  9.010      0.944
+
+C. Puissance -> lactate (mmol/L), Kaggle, leave-one-session-out, vraies mesures (n = 134) — À RAPPORTER
+           modele pli_test  n   MAE  RMSE  Pearson_r
+          moyenne     day1 49 2.591 3.089        NaN
+          moyenne     day2 49 1.943 2.553        NaN
+          moyenne     day3 36 4.416 4.628        NaN
+ridge_indicateurs     day1 49 1.670 2.068      0.695
+ridge_indicateurs     day2 49 1.577 1.900      0.615
+ridge_indicateurs     day3 36 3.374 3.830      0.292
+           modele  MAE_mean  MAE_std  RMSE_mean  RMSE_std  Pearson_r_mean  Pearson_r_std
+          moyenne     2.983    1.282      3.423     1.077             NaN            NaN
+ridge_indicateurs     2.207    1.011      2.599     1.069           0.534          0.213
+
+D. NE PAS RAPPORTER — démonstration de fuite, étiquettes interpolées (n = 7921)
+D1 : découpage par séance (seul effet : étiquettes interpolées, évaluées sur toutes les secondes)
+           modele  MAE_mean  MAE_std  RMSE_mean  RMSE_std  Pearson_r_mean  Pearson_r_std
+          moyenne     2.970    1.293      3.408     1.084             NaN            NaN
+ridge_indicateurs     2.122    0.969      2.496     1.004           0.587          0.164
+D2 : découpage aléatoire en 5 plis (fenêtres quasi identiques en train et en test)
+           modele  MAE_mean  MAE_std  RMSE_mean  RMSE_std  Pearson_r_mean  Pearson_r_std
+          moyenne     2.485    0.047      2.969     0.043             NaN            NaN
+ridge_indicateurs     1.494    0.029      1.849     0.040           0.782          0.014

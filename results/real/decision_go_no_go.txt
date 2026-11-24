@@ -1,0 +1,5 @@
+DÉCISION GO / NO-GO — semaine 1
+Kaggle : 3 séances, 1 sujet(s) [supposé], 134 vraies cibles lactate avec 300 s d'historique.
+Golden Cheetah : 20413 fenêtres disjointes contiguës de 300 s (95712 avec un pas de 60 s), 7 athlètes testables (>= 100 fenêtres disjointes hors calibration).
+Seuils : >= 50 cibles ET >= 4 sujets.
+=> PLAN B : la phase 1 (puissance -> FC, LSTM vs Transformer) devient le cœur du papier ; la phase 2 (lactate) est une étude de faisabilité en très peu de données, validée séance par séance.

@@ -12,13 +12,12 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from scipy.interpolate import CubicSpline
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from lactate_tl import REPO_ROOT  # noqa: E402
 
 
-def interval_profile(rng, duration, base=(80, 140), hard=(250, 450), rest_start=480):
+def interval_profile(rng, duration, base=(80, 140), hard=(250, 450), rest_start=180):
     p = np.zeros(duration)
     t = rest_start
     while t < duration:
@@ -47,12 +46,14 @@ def hr_model(p, rng, rest=55, gain=0.45, tau=40, drift=0.002):
 
 def make_kaggle(out_dir: Path, rng):
     out_dir.mkdir(parents=True, exist_ok=True)
-    for day, dur, phase in [("day1", 3238, 17), ("day2", 3180, 17), ("day3", 2400, 17)]:
+    # Comme les vrais fichiers : 180 s de repos, prélèvement à t = 60, 120, … s (indice 59, 119, …),
+    # interpolation linéaire à 1 Hz.
+    for day, dur, phase in [("day1", 3238, 59), ("day2", 3180, 59), ("day3", 2400, 59)]:
         p = interval_profile(rng, dur)
         la_true = lactate_model(p)
         sample_t = np.arange(phase, dur, 60)
         la_meas = la_true[sample_t] + rng.normal(0, 0.15, sample_t.size)
-        la_1hz = CubicSpline(sample_t, la_meas)(np.arange(dur))
+        la_1hz = np.interp(np.arange(dur), sample_t, la_meas)
         la_1hz = np.round(np.clip(la_1hz, 0.3, None), 5)
         hr = hr_model(p, rng)
         df = pd.DataFrame({"time": np.arange(1, dur + 1), "power": np.round(p, 1),
@@ -68,7 +69,9 @@ def make_gc(out_dir: Path, rng, n_athletes=6):
     for a in range(n_athletes):
         ath = f"{{{a:08x}-synth}}"
         rest, gain = rng.uniform(45, 65), rng.uniform(0.3, 0.6)
-        for r in range(int(rng.integers(4, 12))):
+        # 4 « gros » athlètes (testables) et 2 petits (doivent rester en entraînement)
+        n_rides = int(rng.integers(16, 24)) if a < 4 else int(rng.integers(3, 6))
+        for r in range(n_rides):
             dur = int(rng.integers(1800, 5400))
             p = interval_profile(rng, dur, rest_start=0)
             p[rng.random(dur) < 0.05] = 0.0                    # roue libre

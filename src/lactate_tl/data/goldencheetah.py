@@ -1,8 +1,10 @@
 """Jeu Golden Cheetah (Hugging Face : ajto/GoldenCheetah, sous-ensemble « default »).
 
 Schéma (vérifié le 23/11/2026) : athlete_id, source_file, secs, km, power, hr, cad, alt
-— 13,2 M lignes, 10 athlètes, plusieurs sports mélangés. On garde les secondes où puissance ET FC
-existent. Inventaire par athlète : docs/inventaire_donnees.md.
+— 13,2 M lignes, 10 athlètes (fichier measurements.parquet). activities.parquet donne le sport de
+chaque sortie (horodatage en UTC, alors que source_file est en heure locale) : les sorties ayant
+puissance ET FC sont du vélo (Bike / VirtualRide ; pour l'athlète 0030231e, à UTC+10h30, vérifié par
+la vitesse 13–36 km/h et la cadence 81–94 rpm), vérifié le 23/11/2026. On garde les secondes où puissance ET FC existent. Inventaire par athlète : docs/inventaire_donnees.md.
 """
 
 from __future__ import annotations
@@ -146,50 +148,13 @@ def build_gc_windows(df: pd.DataFrame, length=300, stride=60, hr_target="last", 
                      ride=np.asarray(rs, dtype=str), t_end=np.asarray(ts))
 
 
-# --------------------------------------------------------------------------------------
-# Normalisation de la FC par athlète
-# --------------------------------------------------------------------------------------
-class HRNormalizer:
-    """Normalise la FC par athlète, et sait revenir en bpm pour rapporter les erreurs.
-
-    hrmax : FC / FCmax_athlète (FCmax ≈ 99,5e centile observé) — l'équivalent d'un %FCmax connu en pratique.
-    zscore: (FC − moyenne_athlète) / écart-type_athlète.
-    none  : FC brute en bpm.
-    Les statistiques d'un athlète de test viennent de ses propres données : c'est de la « calibration »
-    (en pratique on connaît la FCmax d'un athlète), pas une fuite de cibles vers l'entraînement.
-    """
-
-    def __init__(self, mode: str = "hrmax"):
-        assert mode in {"none", "zscore", "hrmax"}
-        self.mode = mode
-        self.stats: dict[str, tuple[float, float]] = {}
-
-    def fit(self, y_bpm: np.ndarray, groups: np.ndarray) -> "HRNormalizer":
-        for g in np.unique(groups):
-            v = y_bpm[groups == g]
-            if self.mode == "zscore":
-                self.stats[g] = (float(v.mean()), float(v.std() + 1e-6))
-            elif self.mode == "hrmax":
-                self.stats[g] = (0.0, float(np.percentile(v, 99.5)))
-            else:
-                self.stats[g] = (0.0, 1.0)
-        return self
-
-    def _ab(self, groups):
-        a = np.array([self.stats[g][0] for g in groups]); b = np.array([self.stats[g][1] for g in groups])
-        return a, b
-
-    def transform(self, y_bpm, groups):
-        a, b = self._ab(groups)
-        return (y_bpm - a) / b
-
-    def inverse(self, y_norm, groups):
-        a, b = self._ab(groups)
-        return y_norm * b + a
-
-
 def inventory(df: pd.DataFrame, length=300, min_hr=40) -> pd.DataFrame:
-    """Compte rapide par athlète (même définition que la requête SQL de docs/inventaire_donnees.md)."""
+    """Compte rapide par athlète (même définition que la requête SQL de docs/inventaire_donnees.md).
+
+    `fenetres_300s_disjointes` est une BORNE SUPÉRIEURE (secondes valides // 300 par sortie, sans exiger
+    qu'elles soient contiguës). Le décompte exact, utilisé pour choisir les athlètes testables, est
+    `splits.count_disjoint_windows` sur les fenêtres réellement construites.
+    """
     ok = (df["power"] > 0) & (df["hr"] > min_hr)
     per_file = df.assign(ok=ok).groupby(["athlete_id", "source_file"], observed=True)["ok"].sum()
     out = per_file.groupby(level=0, observed=True).agg(

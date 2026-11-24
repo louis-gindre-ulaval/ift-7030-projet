@@ -12,7 +12,10 @@ from lactate_tl.data import goldencheetah as gc  # noqa: E402
 from lactate_tl.data import kaggle_lactate as kl  # noqa: E402
 from lactate_tl.features import window_features  # noqa: E402
 from lactate_tl.metrics import regression_metrics  # noqa: E402
-from lactate_tl.splits import Fold, check_no_leakage, gc_athlete_folds, kaggle_session_folds  # noqa: E402
+from lactate_tl.compat import nn_cosine  # noqa: E402
+from lactate_tl.normalization import HRNormalizer, PowerNormalizer, calibration_mask  # noqa: E402
+from lactate_tl.splits import (Fold, check_no_leakage, count_disjoint_windows, gc_athlete_folds,  # noqa: E402
+                               kaggle_session_folds)
 
 
 # ----------------------------- Kaggle -----------------------------
@@ -94,18 +97,58 @@ def test_hr_normalizer_roundtrip():
     y = np.r_[np.linspace(60, 180, 50), np.linspace(70, 200, 50)]
     g = np.r_[np.full(50, "a"), np.full(50, "b")]
     for mode in ("none", "zscore", "hrmax"):
-        n = gc.HRNormalizer(mode).fit(y, g)
+        n = HRNormalizer(mode).fit(y, g)
         np.testing.assert_allclose(n.inverse(n.transform(y, g), g), y)
 
 
 # ----------------------------- Découpages / métriques -----------------------------
 def test_folds_have_no_group_overlap():
-    groups = np.repeat(np.array(["a", "b", "c", "d"]), [500, 300, 50, 200])
-    folds = gc_athlete_folds(groups, min_test_windows=100)
-    assert {f.name for f in folds} == {"a", "b", "d"}            # "c" trop petit : toujours en train
+    # stride 60 : 5 fenêtres chevauchantes = 1 fenêtre disjointe. "c" a 400 fenêtres chevauchantes
+    # (= 80 disjointes) : il doit rester en entraînement malgré ses 400 fenêtres.
+    sizes = {"a": 1000, "b": 600, "c": 400, "d": 700}
+    groups = np.repeat(list(sizes), list(sizes.values()))
+    rides = np.array([f"{g}_ride" for g in groups])
+    t_end = np.concatenate([299 + 60 * np.arange(n) for n in sizes.values()])
+    folds = gc_athlete_folds(groups, rides, t_end, length=300, min_test_windows=100)
+    assert {f.name for f in folds} == {"a", "b", "d"}
     for f in folds:
         assert not set(groups[f.train_idx]) & set(groups[f.test_idx])
     assert len(kaggle_session_folds(np.array(["day1", "day2", "day3"] * 10))) == 3
+
+
+def test_count_disjoint_windows():
+    groups = np.array(["a"] * 11 + ["b"] * 2)
+    rides = np.array(["r1"] * 6 + ["r2"] * 5 + ["r1"] * 2)
+    t_end = np.r_[299 + 60 * np.arange(6), 299 + 60 * np.arange(5), 299, 300]
+    # a/r1 : fins 299..599 -> 299 et 599 ; a/r2 : 299..539 -> 299 seulement ; b : 299 et 300 se chevauchent
+    assert count_disjoint_windows(groups, rides, t_end, 300) == {"a": 3, "b": 1}
+
+
+def test_calibration_rides_excluded_from_test():
+    groups = np.repeat(["a", "b"], 10)
+    rides = np.array([f"2020_01_{i // 2:02d}.csv" for i in range(10)] * 2)   # 5 sorties par athlète
+    t_end = np.tile(np.array([299, 599]), 10)
+    calib = calibration_mask(groups, rides, frac=0.2)
+    assert calib.sum() == 4 and set(rides[calib]) == {"2020_01_00.csv"}     # 1re sortie chronologique
+    folds = gc_athlete_folds(groups, rides, t_end, 300, min_test_windows=1, test_mask=~calib)
+    for f in folds:
+        assert not calib[f.test_idx].any()
+
+
+def test_power_normalizer_per_athlete():
+    X = np.r_[np.full((20, 300), 100.0), np.full((20, 300), 300.0)]
+    g = np.repeat(["faible", "fort"], 20)
+    Xn = PowerNormalizer("ref", q=90).fit(X, g).transform(X, g)
+    np.testing.assert_allclose(Xn, 1.0)                 # même effort relatif pour les deux athlètes
+    np.testing.assert_allclose(PowerNormalizer("none").fit(X, g).transform(X, g), X)
+
+
+def test_nn_cosine_can_exclude_same_ride():
+    A = np.array([[1.0, 0.0], [1.0, 0.01], [0.0, 1.0]])
+    rides = np.array(["r1", "r1", "r2"])
+    same, _ = nn_cosine(A, A, exclude_self=True)
+    other, _ = nn_cosine(A, A, exclude_self=True, query_groups=rides, ref_groups=rides)
+    assert other < same
 
 
 def test_leakage_detector_fires():

@@ -1,0 +1,4 @@
+session,duree_s,lactate_min,lactate_max,puissance_max_W,prelevements_estimes,cibles_utilisables_(>=300s_historique),phase_s,contraste,detection_fiable
+day1,3238,0.63,9.79,350,53,49,59,42665.3,True
+day2,3180,0.58,7.63,596,53,49,59,40063.8,True
+day3,2400,0.61,11.16,778,40,36,59,2419.8,True

@@ -1,10 +1,18 @@
 """Jeu Kaggle « Cycling [La] » (andreazignoli/cycling-la).
 
 Ce que dit la data card Kaggle (vérifié le 23/11/2026) :
-  * 3 fichiers = 3 séances indépendantes (day1 : test incrémental jusqu'à épuisement,
-    day2/day3 : haute intensité avec intervalles), ~8 800 s au total ;
+  * 3 fichiers = 3 séances indépendantes (sous-titre : « high intensity interval training »),
+    8 818 s au total ; la data card ne décrit pas chaque séance individuellement ;
   * puissance et cadence à 1 Hz ; FC, VO2, FR souffle par souffle ;
-  * lactate mesuré UNE FOIS PAR MINUTE, puis tout est interpolé (spline) à 1 Hz.
+  * lactate mesuré UNE FOIS PAR MINUTE, puis tout est interpolé à 1 Hz (« spline » selon la data card) ;
+  * licence « Data files © Original Authors » : les CSV ne doivent pas être redistribués dans le repo.
+
+Ce que montrent les fichiers (vérifié le 23/11/2026) :
+  * le lactate est interpolé LINÉAIREMENT (dérivée seconde nulle entre les nœuds, aux arrondis près),
+    avec des nœuds à t = 60, 120, 180 … s (indice 59, 119, … en base 0) ;
+  * les 180 premières secondes sont au repos (0 W) ; day1 enchaîne des paliers de 4 min (100 → 260 W),
+    un repos, une rampe (100 → ~326 W), un repos puis 100 W ; day1 n'est donc pas un simple test
+    incrémental jusqu'à épuisement.
 
 Conséquence : la colonne lactate à 1 Hz est presque entièrement fabriquée par l'interpolation.
 On ne garde comme cibles que les instants de prélèvement réels (≈ 1 par minute).
@@ -96,7 +104,7 @@ class SampleDetection:
 def phase_scores(la: np.ndarray, period: int = 60) -> np.ndarray:
     """Erreur quadratique moyenne d'un ajustement cubique par morceaux, pour chaque phase candidate.
 
-    Une spline cubique (ou une interpolation linéaire / PCHIP) est EXACTEMENT un polynôme de degré ≤ 3
+    Une interpolation linéaire (cas du jeu Kaggle), PCHIP ou spline cubique est EXACTEMENT un polynôme de degré ≤ 3
     entre deux nœuds consécutifs. Si on découpe la série aux bons instants (phase φ, puis φ + 60, …),
     chaque morceau est parfaitement ajusté par un cubique ; avec une mauvaise phase, chaque morceau
     chevauche un nœud et l'ajustement se dégrade. L'erreur est donc minimale à la bonne phase.

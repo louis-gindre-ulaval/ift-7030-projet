@@ -4,7 +4,8 @@
   python scripts/01_inventory.py --synthetic   # test du pipeline
 
 Sorties dans results/<real|synthetic>/ :
-  inventaire_kaggle.csv, inventaire_gc.csv, detection_prelevements.png, decision_go_no_go.txt
+  inventaire_kaggle.csv, inventaire_gc.csv (borne sup., définition SQL), inventaire_gc_testables.csv,
+  detection_prelevements.png, decision_go_no_go.txt
 """
 
 from __future__ import annotations
@@ -20,7 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from lactate_tl import load_config  # noqa: E402
 from lactate_tl.data import goldencheetah as gc  # noqa: E402
 from lactate_tl.data import kaggle_lactate as kl  # noqa: E402
-from lactate_tl.pipeline import data_dirs, get_kaggle, results_dir  # noqa: E402
+from lactate_tl.normalization import calibration_mask  # noqa: E402
+from lactate_tl.pipeline import data_dirs, get_gc_windows, get_kaggle, results_dir  # noqa: E402
+from lactate_tl.splits import count_disjoint_windows, testable_athletes  # noqa: E402
 
 # Seuils de la décision go/no-go (plan de match, semaine 1)
 MIN_TRUE_LABELS = 50
@@ -79,9 +82,21 @@ def main():
         inv.to_csv(out / "inventaire_gc.csv", index=False)
         print("\n=== Golden Cheetah ===")
         print(inv.to_string(index=False))
-        n_ath_ok = int((inv["fenetres_300s_disjointes"] >= cfg["goldencheetah"]["min_test_windows"]).sum())
-        gc_line = (f"Golden Cheetah : {int(inv['fenetres_300s_disjointes'].sum())} fenêtres disjointes de 300 s, "
-                   f"{n_ath_ok} athlètes avec >= {cfg['goldencheetah']['min_test_windows']} fenêtres (testables).")
+        # Athlètes testables : même critère que les expériences (fenêtres disjointes hors calibration).
+        gcw = get_gc_windows(cfg, args.synthetic)
+        calib = calibration_mask(gcw.groups, gcw.ride, cfg["normalization"]["calib_frac"])
+        disj = count_disjoint_windows(gcw.groups, gcw.ride, gcw.t_end, L)
+        disj_test = count_disjoint_windows(gcw.groups[~calib], gcw.ride[~calib], gcw.t_end[~calib], L)
+        mtw = cfg["goldencheetah"]["min_test_windows"]
+        ok = testable_athletes(gcw.groups, gcw.ride, gcw.t_end, L, mtw, test_mask=~calib)
+        tab = pd.DataFrame({"athlete_id": list(disj), "fenetres_disjointes_contigues": list(disj.values()),
+                            "dont_hors_calibration": [disj_test.get(a, 0) for a in disj],
+                            "testable": [a in ok for a in disj]})
+        tab.to_csv(out / "inventaire_gc_testables.csv", index=False)
+        print(tab.to_string(index=False))
+        gc_line = (f"Golden Cheetah : {sum(disj.values())} fenêtres disjointes contiguës de {L} s "
+                   f"({len(gcw)} avec un pas de {cfg['window']['gc_stride_s']} s), "
+                   f"{len(ok)} athlètes testables (>= {mtw} fenêtres disjointes hors calibration).")
     except FileNotFoundError as e:
         gc_line = f"Golden Cheetah : non disponible ({e})"
         print("\n" + gc_line)

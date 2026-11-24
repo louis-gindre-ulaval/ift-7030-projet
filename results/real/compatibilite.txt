@@ -1,0 +1,18 @@
+    representation        statistique             comparaison  cosinus  ecart_type
+       watts_bruts     moyenne_paires     intra_GoldenCheetah    0.877       0.107
+       watts_bruts     moyenne_paires            intra_Kaggle    0.637       0.261
+       watts_bruts     moyenne_paires      inter_GC_vs_Kaggle    0.745       0.212
+       watts_bruts plus_proche_voisin GC_vers_GC_autre_sortie    0.963       0.053
+       watts_bruts plus_proche_voisin          Kaggle_vers_GC    0.886       0.171
+forme_z_normalisee     moyenne_paires     intra_GoldenCheetah    0.001       0.224
+forme_z_normalisee     moyenne_paires            intra_Kaggle    0.055       0.403
+forme_z_normalisee     moyenne_paires      inter_GC_vs_Kaggle    0.006       0.288
+forme_z_normalisee plus_proche_voisin GC_vers_GC_autre_sortie    0.622       0.215
+forme_z_normalisee plus_proche_voisin          Kaggle_vers_GC    0.764       0.252
+
+AUC du classifieur de domaine (GC vs Kaggle, sur indicateurs) : 0.781
+Puissance GC     : moyenne 185 W, médiane 181 W, P90 288 W, 5 % de zéros
+Puissance Kaggle : moyenne 140 W, médiane 101 W, P90 275 W, 16 % de zéros
+Fenêtres Kaggle à plus de 50% de zéros (repos) : 20/134 — ce type de fenêtre est EXCLU du préentraînement GC par le filtre max_zero_frac.
+
+Lecture : si Kaggle→GC (plus proche voisin) ≈ GC→GC (voisin pris dans une AUTRE sortie), chaque fenêtre Kaggle a un équivalent dans les données de préentraînement ; si l'AUC est proche de 1, un modèle distingue facilement les deux domaines.

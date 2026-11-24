@@ -18,11 +18,17 @@ goldencheetah:
   max_power: 2000
   max_gap_fill_s: 5      # trous <= 5 s interpolés, au-delà la série est coupée
   max_zero_frac: 0.5     # fenêtre rejetée si > 50 % de zéros de puissance (arrêts)
-  hr_norm: hrmax         # none | zscore | hrmax  (normalisation FC par athlète)
-  min_test_windows: 100  # un athlète avec moins de fenêtres reste toujours en entraînement
+  min_test_windows: 100  # fenêtres DISJOINTES hors calibration ; en dessous, l'athlète reste toujours en train
+
+normalization:           # statistiques par athlète calculées sur des données de calibration jamais évaluées
+  hr_norm: zscore        # none | zscore | hrmax   (cible FC)
+  power_norm: ref        # none | ref              (entrée : puissance / puissance de référence de l'athlète)
+  power_ref_q: 90        # référence = 90e centile de la puissance moyenne des fenêtres de calibration
+  calib_frac: 0.2        # GC : 20 % premières sorties chronologiques de chaque athlète = calibration
+                         # Kaggle : la calibration d'une séance vient des deux AUTRES séances
 
 kaggle:
-  sample_period_s: 60    # le lactate est prélevé une fois par minute (data card Kaggle)
+  sample_period_s: 60    # lactate prélevé une fois par minute (data card) ; nœuds à t = 60, 120, … s
   label_mode: true_samples   # true_samples | dense (dense = étiquettes interpolées, pour démontrer la fuite)
 
 compat:
