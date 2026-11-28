@@ -134,6 +134,9 @@ class LactateTransferModel(nn.Module):
             nn.Dropout(dropout),
             nn.Linear(head_hidden // 2, 1),
         )
+        # Connexion résiduelle linéaire (Wide & Deep) : permet d'extrapoler linéairement
+        # quand une séance de test (ex. sprints 778 W) dépasse la plage vue en entraînement.
+        self.linear_skip = nn.Linear(in_dim, 1)
 
     def train(self, mode: bool = True):
         """Garde l'encodeur gelé en mode eval() (évite dropout et dérive de normalisation)."""
@@ -199,8 +202,8 @@ class LactateTransferModel(nn.Module):
             parts.append(extra_context.to(latent_vector.dtype))
         features = torch.cat(parts, dim=1) if len(parts) > 1 else parts[0]
 
-        # c) Prédiction du lactate via la tête MLP
-        return self.lactate_head(features).squeeze(-1)
+        # c) Prédiction du lactate via la tête MLP + connexion résiduelle linéaire
+        return (self.lactate_head(features) + self.linear_skip(features)).squeeze(-1)
 
 
 def load_phase1_encoder(ckpt_path: str | Path, device: str | torch.device = "cpu") -> tuple[nn.Module, int, str]:

@@ -100,13 +100,14 @@ def train_and_predict(
     finetune: bool,
 ) -> np.ndarray:
     model.to(DEVICE)
+    head_params = list(model.lactate_head.parameters()) + list(model.linear_skip.parameters())
     if finetune:
         param_groups = [
             {"params": [p for p in model.encoder.parameters() if p.requires_grad], "lr": lr * 0.1},
-            {"params": model.lactate_head.parameters(), "lr": lr},
+            {"params": head_params, "lr": lr},
         ]
     else:
-        param_groups = [{"params": model.lactate_head.parameters(), "lr": lr}]
+        param_groups = [{"params": head_params, "lr": lr}]
 
     opt = torch.optim.AdamW(param_groups, weight_decay=weight_decay)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=lr * 0.05)
@@ -191,15 +192,23 @@ def plot_session_timeseries(
     ax1.plot(t_min, y_true, "k-o", lw=2.0, ms=4, label="Lactate réel (prélèvements)")
 
     # Sélectionne le meilleur modèle LSTM et le meilleur modèle PatchTST sur cette séance
-    for prefix, color, label_prefix in [("lstm", "#1f77b4", "LSTM"), ("patchtst", "#ff7f0e", "PatchTST")]:
+    plotted = set()
+    for prefix, color in [("lstm", "#1f77b4"), ("patchtst", "#ff7f0e")]:
         cands = {k: v for k, v in preds_by_model.items() if k.startswith(prefix)}
         if not cands:
             continue
         best_k = min(cands, key=lambda k: np.abs(cands[k] - y_true).mean())
+        plotted.add(best_k)
         mae = np.abs(cands[best_k] - y_true).mean()
         r = float(np.corrcoef(y_true, cands[best_k])[0, 1]) if len(y_true) > 2 else float("nan")
         ax1.plot(t_min, cands[best_k], "-", lw=2.0, color=color,
                  label=f"{best_k} (MAE={mae:.2f}, r={r:.2f})")
+    fat_k = "lstm_finetune_puissance_fc_fatigue"
+    if fat_k in preds_by_model and fat_k not in plotted:
+        mae = np.abs(preds_by_model[fat_k] - y_true).mean()
+        r = float(np.corrcoef(y_true, preds_by_model[fat_k])[0, 1]) if len(y_true) > 2 else float("nan")
+        ax1.plot(t_min, preds_by_model[fat_k], "--", lw=2.0, color="#9467bd",
+                 label=f"{fat_k} (MAE={mae:.2f}, r={r:.2f})")
 
     ax1.set(title=f"Train : autres séances → Test : {session_name} — Lactate réel vs prédit",
             ylabel="Lactate (mmol/L)")
@@ -228,8 +237,8 @@ def main() -> None:
     ap.add_argument("--encoder-ckpts", nargs="+", default=None,
                     help="un ou plusieurs checkpoints Phase 1 (ex. lstm_encoder_phase1.pt patchtst_encoder_phase1.pt). "
                          "Si omis : charge automatiquement ceux présents dans results/<real|synthetic>/checkpoints/.")
-    ap.add_argument("--hr-max", type=float, default=190.0,
-                    help="FC max universelle en bpm pour les zones Z1–Z5 (défaut : 190 bpm)")
+    ap.add_argument("--hr-max", type=float, default=None,
+                    help="FC max fixe en bpm (ex. 190). Si omis : calibrée sur le 99,5e centile du train (recommandé).")
     ap.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
     ap.add_argument("--epochs", type=int, default=120)
     ap.add_argument("--batch-size", type=int, default=32)
@@ -291,7 +300,7 @@ def main() -> None:
         X_tr_raw, X_te_raw = kag.X[f.train_idx], kag.X[f.test_idx]
         active = (X_tr_raw == 0).mean(1) <= cfg["goldencheetah"]["max_zero_frac"]
         p_ref = float(np.percentile(X_tr_raw[active].mean(1), cfg["normalization"]["power_ref_q"]))
-        hr_max = float(args.hr_max)
+        hr_max = float(args.hr_max) if args.hr_max is not None else float(np.percentile(kag.hr[f.train_idx], 99.5))
 
         # Indicateurs causaux de fatigue longue (0..t_end), standardisés sur le train uniquement
         fat_all = compute_causal_fatigue(sessions, kag.groups, kag.t_end, p_ref)
