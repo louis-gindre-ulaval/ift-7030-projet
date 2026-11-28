@@ -49,15 +49,50 @@ def set_seed(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
+def compute_causal_fatigue(
+    sessions: dict[str, pd.DataFrame],
+    groups: np.ndarray,
+    t_end: np.ndarray,
+    p_ref: float,
+) -> np.ndarray:
+    """Calcule 3 indicateurs CAUSAUX de fatigue cumulée (0..t_end, zéro fuite) pour chaque fenêtre :
+      1. ewma_15m      : moyenne exponentielle de P/P90 (tau = 900 s = 15 min)
+      2. anaerobic_20m : charge anaérobie au-dessus du seuil max(0, P/P90 - 0.9)^2 (tau = 1200 s = 20 min)
+      3. elapsed_h     : temps écoulé dans la séance (en heures)
+    """
+    cache: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    a15, a20 = 1.0 - np.exp(-1.0 / 900.0), 1.0 - np.exp(-1.0 / 1200.0)
+    for name, df in sessions.items():
+        p = df["power"].to_numpy(float) / max(p_ref, 1.0)
+        supra = np.maximum(0.0, p - 0.9) ** 2
+        e15 = np.empty_like(p)
+        e20 = np.empty_like(p)
+        v15 = v20 = 0.0
+        for i in range(len(p)):
+            v15 = (1.0 - a15) * v15 + a15 * p[i]
+            v20 = (1.0 - a20) * v20 + a20 * supra[i]
+            e15[i], e20[i] = v15, v20
+        cache[name] = (e15, e20)
+
+    out = np.zeros((len(groups), 3), dtype=np.float32)
+    for idx, (g, t) in enumerate(zip(groups, t_end)):
+        e15, e20 = cache[str(g)]
+        ti = min(int(t), len(e15) - 1)
+        out[idx] = [e15[ti], e20[ti], ti / 3600.0]
+    return out
+
+
 def train_and_predict(
     model: LactateTransferModel,
     X_tr: torch.Tensor,
     hr_tr: torch.Tensor,
     z_tr: torch.Tensor,
+    fat_tr: torch.Tensor,
     y_tr: torch.Tensor,
     X_te: torch.Tensor,
     hr_te: torch.Tensor,
     z_te: torch.Tensor,
+    fat_te: torch.Tensor,
     epochs: int,
     batch_size: int,
     lr: float,
@@ -89,7 +124,7 @@ def train_and_predict(
             if len(idx) < 2:
                 continue  # BatchNorm1d nécessite au moins 2 exemples
             opt.zero_grad(set_to_none=True)
-            pred = model(X_tr[idx], hr_tr[idx], z_tr[idx])
+            pred = model(X_tr[idx], hr_tr[idx], z_tr[idx], fat_tr[idx])
             loss = loss_fn(pred, y_tr[idx])
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -98,7 +133,7 @@ def train_and_predict(
 
     model.eval()
     with torch.no_grad():
-        return model(X_te, hr_te, z_te).cpu().numpy()
+        return model(X_te, hr_te, z_te, fat_te).cpu().numpy()
 
 
 def plot_comparison_bars(summary: pd.DataFrame, base_csv: Path, out_path: Path) -> None:
@@ -193,8 +228,8 @@ def main() -> None:
     ap.add_argument("--encoder-ckpts", nargs="+", default=None,
                     help="un ou plusieurs checkpoints Phase 1 (ex. lstm_encoder_phase1.pt patchtst_encoder_phase1.pt). "
                          "Si omis : charge automatiquement ceux présents dans results/<real|synthetic>/checkpoints/.")
-    ap.add_argument("--hr-max", type=float, default=None,
-                    help="FC max fixe en bpm (ex. 190). Si omis : 99,5e centile des séances d'entraînement.")
+    ap.add_argument("--hr-max", type=float, default=190.0,
+                    help="FC max universelle en bpm pour les zones Z1–Z5 (défaut : 190 bpm)")
     ap.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
     ap.add_argument("--epochs", type=int, default=120)
     ap.add_argument("--batch-size", type=int, default=32)
@@ -226,7 +261,7 @@ def main() -> None:
         encoders.append((arch, enc, d_model, p))
         print(f"Encodeur chargé : {arch.upper()} (d_model={d_model}) <- {p}")
 
-    _, kag, _ = get_kaggle(cfg, args.synthetic)
+    sessions, kag, _ = get_kaggle(cfg, args.synthetic)
     if kag.hr is None:
         raise ValueError("Les fichiers Kaggle ne contiennent pas de colonne FC (hr).")
     hr_end = kag.hr[:, -1].astype(np.float32)  # FC réelle au moment exact du prélèvement de lactate
@@ -241,9 +276,10 @@ def main() -> None:
           f"FC {hr_end.min():.0f}–{hr_end.max():.0f} bpm | lactate {kag.y.min():.2f}–{kag.y.max():.2f} mmol/L\n")
 
     variants = [
-        ("gele_puissance", True, False),
-        ("gele_puissance_fc", True, True),
-        ("finetune_puissance_fc", False, True),
+        ("gele_puissance", True, False, False),
+        ("gele_puissance_fc", True, True, False),
+        ("finetune_puissance_fc", False, True, False),
+        ("finetune_puissance_fc_fatigue", False, True, True),
     ]
 
     fold_rows = []
@@ -255,7 +291,13 @@ def main() -> None:
         X_tr_raw, X_te_raw = kag.X[f.train_idx], kag.X[f.test_idx]
         active = (X_tr_raw == 0).mean(1) <= cfg["goldencheetah"]["max_zero_frac"]
         p_ref = float(np.percentile(X_tr_raw[active].mean(1), cfg["normalization"]["power_ref_q"]))
-        hr_max = float(args.hr_max) if args.hr_max is not None else float(np.percentile(kag.hr[f.train_idx], 99.5))
+        hr_max = float(args.hr_max)
+
+        # Indicateurs causaux de fatigue longue (0..t_end), standardisés sur le train uniquement
+        fat_all = compute_causal_fatigue(sessions, kag.groups, kag.t_end, p_ref)
+        f_mu, f_sd = fat_all[f.train_idx].mean(0), fat_all[f.train_idx].std(0) + 1e-6
+        fat_tr = torch.as_tensor((fat_all[f.train_idx] - f_mu) / f_sd, dtype=torch.float32, device=DEVICE)
+        fat_te = torch.as_tensor((fat_all[f.test_idx] - f_mu) / f_sd, dtype=torch.float32, device=DEVICE)
 
         y_tr_raw, y_te_raw = kag.y[f.train_idx], kag.y[f.test_idx]
         y_mean, y_std = float(y_tr_raw.mean()), float(y_tr_raw.std() + 1e-6)
@@ -273,7 +315,7 @@ def main() -> None:
               f"P90={p_ref:.0f} W, FCmax={hr_max:.0f} bpm)")
 
         for arch, base_encoder, latent_dim, _ in encoders:
-            for suffix, freeze, use_hr in variants:
+            for suffix, freeze, use_hr, use_fat in variants:
                 name = f"{arch}_{suffix}"
                 seed_preds = []
                 for seed in args.seeds:
@@ -286,9 +328,10 @@ def main() -> None:
                         head_hidden=args.head_hidden,
                         dropout=args.dropout,
                         use_hr_context=use_hr,
+                        extra_context_dim=3 if use_fat else 0,
                     )
                     pred_norm = train_and_predict(
-                        model, X_tr, hr_tr_pct, z_tr, y_tr, X_te, hr_te_pct, z_te,
+                        model, X_tr, hr_tr_pct, z_tr, fat_tr, y_tr, X_te, hr_te_pct, z_te, fat_te,
                         epochs=args.epochs, batch_size=args.batch_size, lr=args.lr,
                         weight_decay=args.weight_decay, finetune=not freeze,
                     )
@@ -298,7 +341,7 @@ def main() -> None:
                     fold_rows.append({"modele": name, "encodeur": arch, "graine": seed, "pli_test": f.name, **m})
                 session_preds[f.name][name] = np.mean(seed_preds, axis=0)
                 sub = [r for r in fold_rows if r["modele"] == name and r["pli_test"] == f.name]
-                print(f"  {name:32s} | MAE={np.mean([r['MAE'] for r in sub]):.3f}  "
+                print(f"  {name:38s} | MAE={np.mean([r['MAE'] for r in sub]):.3f}  "
                       f"RMSE={np.mean([r['RMSE'] for r in sub]):.3f}  "
                       f"r={np.mean([r['Pearson_r'] for r in sub]):.3f}")
 

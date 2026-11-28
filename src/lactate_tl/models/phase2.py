@@ -101,6 +101,7 @@ class LactateTransferModel(nn.Module):
         dropout: float = 0.25,
         use_hr_context: bool = True,
         num_hr_zones: int = 5,
+        extra_context_dim: int = 0,
     ):
         super().__init__()
         if pooling not in {"last", "last_mean", "none"}:
@@ -112,6 +113,7 @@ class LactateTransferModel(nn.Module):
         self.pooling = pooling
         self.use_hr_context = use_hr_context
         self.num_hr_zones = num_hr_zones
+        self.extra_context_dim = extra_context_dim
 
         # Gel de l'encodeur pré-entraîné si demandé
         for p in self.encoder.parameters():
@@ -119,7 +121,7 @@ class LactateTransferModel(nn.Module):
 
         pooled_dim = latent_dim * 2 if pooling == "last_mean" else latent_dim
         hr_dim = (1 + num_hr_zones) if use_hr_context else 0
-        in_dim = pooled_dim + hr_dim
+        in_dim = pooled_dim + hr_dim + extra_context_dim
 
         self.lactate_head = nn.Sequential(
             nn.Linear(in_dim, head_hidden),
@@ -156,39 +158,46 @@ class LactateTransferModel(nn.Module):
         power_window: torch.Tensor,
         current_hr: torch.Tensor | None = None,
         hr_zones: torch.Tensor | None = None,
+        extra_context: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Prédit le taux de lactate (B,) à partir de la fenêtre de puissance et du contexte FC.
+        """Prédit le taux de lactate (B,) à partir de la fenêtre de puissance et du contexte physiologique.
 
         Paramètres
         ----------
-        power_window : Tensor (B, 300) ou (B, 300, 1) — puissance mécanique normalisée.
-        current_hr   : Tensor (B,) ou (B, 1) — FC normalisée (% FC max), requise si use_hr_context=True.
-        hr_zones     : Tensor (B, 5) — vecteur One-Hot des zones Z1–Z5, requis si use_hr_context=True.
+        power_window  : Tensor (B, 300) ou (B, 300, 1) — puissance mécanique normalisée.
+        current_hr    : Tensor (B,) ou (B, 1) — FC normalisée (% FC max), requise si use_hr_context=True.
+        hr_zones      : Tensor (B, 5) — vecteur One-Hot des zones Z1–Z5, requis si use_hr_context=True.
+        extra_context : Tensor (B, extra_context_dim) — ex. charge cumulée / fatigue longue de la séance.
         """
         # a) Passage dans l'encodeur pré-entraîné
         with torch.set_grad_enabled(not self.freeze_encoder and self.training):
             z = self.encoder(power_window)
         latent_vector = self._pool_latent(z)  # (B, pooled_dim)
 
-        # b) Concaténation avec la FC réelle normalisée et les zones cardiaques One-Hot
+        # b) Concaténation avec la FC réelle normalisée, les zones Z1–Z5 et le contexte long
+        parts = [latent_vector]
+        batch_size = latent_vector.shape[0]
         if self.use_hr_context:
             if current_hr is None or hr_zones is None:
                 raise ValueError("current_hr et hr_zones sont requis quand use_hr_context=True.")
             if current_hr.ndim == 1:
                 current_hr = current_hr.unsqueeze(-1)
-            batch_size = latent_vector.shape[0]
             if current_hr.shape != (batch_size, 1):
                 raise ValueError(f"current_hr attendu ({batch_size}, 1), reçu {tuple(current_hr.shape)}")
             if hr_zones.shape != (batch_size, self.num_hr_zones):
                 raise ValueError(
                     f"hr_zones attendu ({batch_size}, {self.num_hr_zones}), reçu {tuple(hr_zones.shape)}"
                 )
-            features = torch.cat(
-                [latent_vector, current_hr.to(latent_vector.dtype), hr_zones.to(latent_vector.dtype)],
-                dim=1,
-            )
-        else:
-            features = latent_vector
+            parts.extend([current_hr.to(latent_vector.dtype), hr_zones.to(latent_vector.dtype)])
+        if self.extra_context_dim > 0:
+            if extra_context is None:
+                raise ValueError("extra_context requis quand extra_context_dim > 0.")
+            if extra_context.shape != (batch_size, self.extra_context_dim):
+                raise ValueError(
+                    f"extra_context attendu ({batch_size}, {self.extra_context_dim}), reçu {tuple(extra_context.shape)}"
+                )
+            parts.append(extra_context.to(latent_vector.dtype))
+        features = torch.cat(parts, dim=1) if len(parts) > 1 else parts[0]
 
         # c) Prédiction du lactate via la tête MLP
         return self.lactate_head(features).squeeze(-1)
