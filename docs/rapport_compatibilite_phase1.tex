@@ -100,8 +100,6 @@ Pour résoudre ces deux points sans fuite de données, nous avons appliqué troi
     \item \textbf{Augmentation de données ciblée en Phase 1 (\texttt{--augment}) :} durant le pré-entraînement sur GoldenCheetah, une légère variation d'échelle ($\times [0{,}85,\,1{,}15]$) et des pauses courtes aléatoires à $0\,\mathrm{W}$ (20--60\,s) sont injectées en entraînement pour préparer l'encodeur aux protocoles par paliers.
 \end{enumerate}
 
-% Remplacer le tableau ci-dessous par le contenu généré automatiquement dans
-% results/validation/etape1_avant_apres_latex.tex après exécution sur Colab.
 \begin{table}[h]
 \centering
 \caption{Comparaison de la compatibilité GoldenCheetah / Kaggle [La] avant et après corrections.}
@@ -110,17 +108,26 @@ Pour résoudre ces deux points sans fuite de données, nous avons appliqué troi
 \toprule
 \textbf{Indicateur} & \textbf{Avant (brut, $\le 50\,\%$ zéros)} & \textbf{Après ($P/P_{90}$, $\le 90\,\%$ zéros)} \\
 \midrule
-Cosinus PPV niveau (Kaggle $\to$ GC) & 0,891 (méd. 0,952) & \todo{À coller} \\
-Référence niveau (GC $\to$ autre athlète) & 0,959 & \todo{À coller} \\
-Cosinus PPV forme z-norm. (Kaggle $\to$ GC) & 0,772 (méd. 0,898) & \todo{À coller} \\
-Référence forme (GC $\to$ autre athlète) & 0,630 & \todo{À coller} \\
-AUC classifieur de domaine ($0{,}5 =$ idéal) & 0,759 & \todo{À coller} \\
-Couverture enveloppe $P_1\text{--}P_{99}$ de GC & 85\,\% & \todo{À coller} \\
+Cosinus PPV niveau (Kaggle $\to$ GC) & 0,891 (méd. 0,952) & \textbf{0,901 (méd. 0,966)} \\
+Référence niveau (GC $\to$ autre athlète) & 0,959 & 0,948 \\
+Cosinus PPV forme z-norm. (Kaggle $\to$ GC) & 0,772 (méd. 0,898) & \textbf{0,777 (méd. 0,917)} \\
+Référence forme (GC $\to$ autre athlète) & 0,630 & 0,630 \\
+AUC classifieur de domaine ($0{,}5 =$ idéal) & 0,759 & \textbf{0,681} \\
+Couverture enveloppe $P_1\text{--}P_{99}$ de GC & 85\,\% & 79\,\% \\
 \midrule
-\textbf{Critères validés} & \textbf{2/4} & \textbf{\todo{X/4}} \\
+\textbf{Critères validés} & \textbf{2/4} & \textbf{3/4} \\
 \bottomrule
 \end{tabular}
 \end{table}
+
+\subsection{Analyse de l'impact des corrections}
+
+Ces ajustements font passer la compatibilité de \textbf{2/4 à 3/4 critères validés} :
+\begin{itemize}
+    \item \textbf{Alignement de domaine net :} l'AUC du classifieur de domaine chute de $0{,}759$ à $0{,}681$, montrant que les fenêtres GoldenCheetah et Kaggle deviennent nettement plus difficiles à distinguer une fois exprimées en puissance relative $P/P_{90}$.
+    \item \textbf{Similarité cosinus validée sur les deux représentations :} le critère de niveau passe au vert ($0{,}901$, médiane $0{,}966$ face à une référence de $0{,}948$), tandis que la médiane en forme atteint $0{,}917$.
+    \item \textbf{Interprétation de la couverture ($85\,\% \to 79\,\%$) :} l'assouplissement de \texttt{max\_zero\_frac} a bien réintégré les fenêtres de repos dans GoldenCheetah (bas gauche du nuage), mais la normalisation $P/P_{90}$ met en évidence un sous-ensemble d'environ $20\,\%$ de fenêtres Kaggle à \emph{très forte variabilité relative} ($\sigma / P_{90} \in [0{,}65,\,0{,}80]$), correspondant aux transitions instantanées du protocole de laboratoire (passages brusques de $0\,\mathrm{W}$ ou $100\,\mathrm{W}$ à $1{,}5 \times P_{90}$). Ce décalage résiduel justifie pleinement l'utilisation de l'augmentation de données en Phase 1 et du fine-tuning en Phase 2.
+\end{itemize}
 
 % Décommenter une fois la figure etape1_avant_apres.png copiée dans le dossier LaTeX :
 % \begin{figure}[h]

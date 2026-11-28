@@ -40,7 +40,7 @@ import torch.nn as nn
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from lactate_tl import load_config  # noqa: E402
 from lactate_tl.metrics import regression_metrics  # noqa: E402
-from lactate_tl.models import Phase1HRModel  # noqa: E402
+from lactate_tl.models import Phase1HRModel, Phase1TransformerHRModel  # noqa: E402
 from lactate_tl.pipeline import get_gc_windows, normalize_gc, results_dir  # noqa: E402
 from lactate_tl.splits import gc_athlete_folds  # noqa: E402
 
@@ -140,24 +140,44 @@ def augment_power_batch(xb: torch.Tensor, scale_std: float = 0.08, pause_prob: f
     return x
 
 
+def build_phase1_model(arch: str, args: argparse.Namespace, seq_len: int) -> nn.Module:
+    if arch == "lstm":
+        return Phase1HRModel(
+            hidden_size=args.hidden_size,
+            num_layers=args.num_layers,
+            dropout=args.dropout,
+            bidirectional=args.bidirectional,
+            head_hidden=args.head_hidden,
+            pooling=args.pooling,
+        )
+    if arch == "patchtst":
+        return Phase1TransformerHRModel(
+            seq_len=seq_len,
+            patch_len=args.patch_len,
+            stride=args.patch_stride,
+            d_model=args.hidden_size,
+            nhead=args.nhead,
+            num_layers=args.num_layers,
+            dim_feedforward=args.hidden_size * 2,
+            dropout=args.dropout,
+            head_hidden=args.head_hidden,
+            pooling=args.pooling,
+        )
+    raise ValueError(f"Architecture inconnue : {arch}")
+
+
 def train_one_model(
+    arch: str,
     X_tr: np.ndarray,
     y_tr: np.ndarray,
     X_val: np.ndarray,
     y_val: np.ndarray,
     args: argparse.Namespace,
     seed: int,
-) -> tuple[Phase1HRModel, list[dict]]:
-    """Entraîne un Phase1HRModel avec AdamW, CosineAnnealingLR, AMP et early stopping sur val_loss."""
+) -> tuple[nn.Module, list[dict]]:
+    """Entraîne un modèle Phase 1 (LSTM ou PatchTST) avec AdamW, CosineAnnealingLR, AMP et early stopping."""
     set_seed(seed)
-    model = Phase1HRModel(
-        hidden_size=args.hidden_size,
-        num_layers=args.num_layers,
-        dropout=args.dropout,
-        bidirectional=args.bidirectional,
-        head_hidden=args.head_hidden,
-        pooling=args.pooling,
-    ).to(DEVICE)
+    model = build_phase1_model(arch, args, seq_len=X_tr.shape[1]).to(DEVICE)
 
     tr_loader = TensorBatcher(X_tr, y_tr, args.batch_size, shuffle=True, drop_last=True)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
@@ -234,11 +254,16 @@ def plot_curves(histories: dict[str, list[dict]], out_path: Path) -> None:
 # --------------------------------------------------------------------------------------
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--arch", choices=["lstm", "patchtst", "both"], default="lstm",
+                    help="architecture d'encodeur à entraîner (lstm, patchtst ou both pour comparer)")
     ap.add_argument("--synthetic", action="store_true", help="utilise data/synthetic/goldencheetah")
     ap.add_argument("--download", action="store_true", help="télécharge ajto/GoldenCheetah si absent")
-    ap.add_argument("--hidden-size", type=int, default=64)
+    ap.add_argument("--hidden-size", type=int, default=64, help="hidden_size (LSTM) ou d_model (PatchTST)")
     ap.add_argument("--num-layers", type=int, default=2)
     ap.add_argument("--bidirectional", action="store_true")
+    ap.add_argument("--nhead", type=int, default=4, help="nombre de têtes d'attention (PatchTST)")
+    ap.add_argument("--patch-len", type=int, default=15, help="longueur d'un patch en secondes (PatchTST)")
+    ap.add_argument("--patch-stride", type=int, default=10, help="pas entre deux patchs en secondes (PatchTST)")
     ap.add_argument("--head-hidden", type=int, default=64)
     ap.add_argument("--pooling", choices=["last", "last_mean"], default="last_mean")
     ap.add_argument("--dropout", type=float, default=0.2)
@@ -275,64 +300,80 @@ def main() -> None:
         test_mask=~norm.calib,
     )
     print(f"GoldenCheetah : {len(gcw)} fenêtres ({len(np.unique(gcw.groups))} athlètes), "
-          f"{len(folds)} athlètes testables en leave-one-athlete-out.")
+          f"{len(folds)} athlètes testables en leave-one-athlete-out.\n")
 
-    # Vérification du nombre de paramètres
-    tmp = Phase1HRModel(args.hidden_size, args.num_layers, args.dropout, args.bidirectional,
-                        args.head_hidden, args.pooling)
-    n_enc = sum(p.numel() for p in tmp.encoder.parameters())
-    n_head = sum(p.numel() for p in tmp.head.parameters())
-    print(f"Modèle LSTM ({args.num_layers} couches, hidden={args.hidden_size}, bidir={args.bidirectional}) + MLPHead : "
-          f"{n_enc:,} params encodeur + {n_head:,} params tête = {n_enc + n_head:,} params.\n")
-
-    # 1. Évaluation leave-one-athlete-out
-    rows = []
-    histories = {}
+    arches = ["lstm", "patchtst"] if args.arch == "both" else [args.arch]
+    all_summaries = {}
     t_all = time.time()
-    for i, f in enumerate(folds):
-        t0 = time.time()
-        tr_idx, val_idx = split_train_val_by_ride(f.train_idx, gcw.groups, gcw.ride, val_frac=0.15, seed=seed + i)
-        model, hist = train_one_model(norm.X[tr_idx], norm.y[tr_idx], norm.X[val_idx], norm.y[val_idx],
-                                      args, seed=seed + i)
-        pred_norm = predict_model(model, norm.X[f.test_idx])
-        pred_bpm = norm.hr.inverse(pred_norm, gcw.groups[f.test_idx])
-        true_bpm = gcw.y_bpm[f.test_idx]
-        m = regression_metrics(true_bpm, pred_bpm)
-        dt = time.time() - t0
-        histories[f.name] = hist
-        rows.append({"modele": "lstm_mlp", "pli_test": f.name, **m, "epoque_stop": hist[-1]["epoch"],
-                     "secondes": round(dt, 1)})
-        print(f"  [{i + 1}/{len(folds)}] {f.name:38s} | n={m['n']:5d} | "
-              f"MAE={m['MAE']:5.2f} bpm | RMSE={m['RMSE']:5.2f} bpm | r={m['Pearson_r']:.3f} | "
-              f"{hist[-1]['epoch']:2d} ép. ({dt:.1f}s)")
 
-    df_folds = pd.DataFrame(rows)
-    df_folds.to_csv(out / "phase1_lstm_par_athlete.csv", index=False)
-    plot_curves(histories, out / "phase1_lstm_courbes.png")
+    for arch in arches:
+        tmp = build_phase1_model(arch, args, seq_len=cfg["window"]["length_s"])
+        n_enc = sum(p.numel() for p in tmp.encoder.parameters())
+        n_head = sum(p.numel() for p in tmp.head.parameters())
+        print(f"--- Phase 1 : {arch.upper()} + MLPHead ({n_enc:,} params encodeur + {n_head:,} tête = {n_enc + n_head:,}) ---")
 
-    summary = {
-        "MAE_mean": df_folds["MAE"].mean(),
-        "MAE_std": df_folds["MAE"].std(ddof=0),
-        "RMSE_mean": df_folds["RMSE"].mean(),
-        "RMSE_std": df_folds["RMSE"].std(ddof=0),
-        "Pearson_r_mean": df_folds["Pearson_r"].mean(),
-        "Pearson_r_std": df_folds["Pearson_r"].std(ddof=0),
-    }
+        rows, histories = [], {}
+        for i, f in enumerate(folds):
+            t0 = time.time()
+            tr_idx, val_idx = split_train_val_by_ride(f.train_idx, gcw.groups, gcw.ride, val_frac=0.15, seed=seed + i)
+            model, hist = train_one_model(arch, norm.X[tr_idx], norm.y[tr_idx], norm.X[val_idx], norm.y[val_idx],
+                                          args, seed=seed + i)
+            pred_norm = predict_model(model, norm.X[f.test_idx])
+            pred_bpm = norm.hr.inverse(pred_norm, gcw.groups[f.test_idx])
+            m = regression_metrics(gcw.y_bpm[f.test_idx], pred_bpm)
+            dt = time.time() - t0
+            histories[f.name] = hist
+            rows.append({"modele": f"{arch}_mlp", "pli_test": f.name, **m, "epoque_stop": hist[-1]["epoch"],
+                         "secondes": round(dt, 1)})
+            print(f"  [{i + 1}/{len(folds)}] {f.name:38s} | n={m['n']:5d} | "
+                  f"MAE={m['MAE']:5.2f} bpm | RMSE={m['RMSE']:5.2f} bpm | r={m['Pearson_r']:.3f} | "
+                  f"{hist[-1]['epoch']:2d} ép. ({dt:.1f}s)")
+
+        df_folds = pd.DataFrame(rows)
+        df_folds.to_csv(out / f"phase1_{arch}_par_athlete.csv", index=False)
+        plot_curves(histories, out / f"phase1_{arch}_courbes.png")
+
+        summary = {
+            "MAE_mean": df_folds["MAE"].mean(),
+            "MAE_std": df_folds["MAE"].std(ddof=0),
+            "RMSE_mean": df_folds["RMSE"].mean(),
+            "RMSE_std": df_folds["RMSE"].std(ddof=0),
+            "Pearson_r_mean": df_folds["Pearson_r"].mean(),
+            "Pearson_r_std": df_folds["Pearson_r"].std(ddof=0),
+        }
+        all_summaries[arch] = summary
+
+        ckpt_path = out / "checkpoints" / f"{arch}_encoder_phase1.pt"
+        if not args.skip_full_encoder:
+            print(f"\nPré-entraînement de l'encodeur final ({arch}) sur tous les athlètes GoldenCheetah …")
+            all_idx = np.arange(len(gcw))
+            tr_idx, val_idx = split_train_val_by_ride(all_idx, gcw.groups, gcw.ride, val_frac=0.10, seed=seed)
+            full_model, full_hist = train_one_model(arch, norm.X[tr_idx], norm.y[tr_idx], norm.X[val_idx], norm.y[val_idx],
+                                                    args, seed=seed)
+            full_model.save_encoder(
+                ckpt_path,
+                extra={
+                    "dataset": "ajto/GoldenCheetah" if not args.synthetic else "synthetic",
+                    "n_windows": int(len(gcw)),
+                    "loao_summary": {k: round(float(v), 4) for k, v in summary.items()},
+                    "best_val_loss": round(min(h["val_loss"] for h in full_hist), 5),
+                },
+            )
+            print(f"  Encodeur sauvegardé : {ckpt_path}\n")
 
     lines = [
         "=" * 95,
-        f"PHASE 1 — LSTM + MLPHead sur GoldenCheetah ({'SYNTHÉTIQUE' if args.synthetic else 'RÉEL'}, "
+        f"PHASE 1 — Comparatif GoldenCheetah ({'SYNTHÉTIQUE' if args.synthetic else 'RÉEL'}, "
         f"leave-one-athlete-out, {len(folds)} athlètes)",
         "=" * 95,
-        df_folds.round(3).to_string(index=False),
-        "",
-        f"Moyenne sur les {len(folds)} athlètes :",
-        f"  LSTM + MLPHead : MAE = {summary['MAE_mean']:.3f} ± {summary['MAE_std']:.3f} bpm | "
-        f"RMSE = {summary['RMSE_mean']:.3f} ± {summary['RMSE_std']:.3f} bpm | "
-        f"Pearson r = {summary['Pearson_r_mean']:.3f} ± {summary['Pearson_r_std']:.3f}",
     ]
+    for arch, s in all_summaries.items():
+        lines.append(
+            f"  {arch.upper() + ' + MLPHead':27s}: MAE = {s['MAE_mean']:.3f} ± {s['MAE_std']:.3f} bpm | "
+            f"RMSE = {s['RMSE_mean']:.3f} ± {s['RMSE_std']:.3f} bpm | "
+            f"Pearson r = {s['Pearson_r_mean']:.3f} ± {s['Pearson_r_std']:.3f}"
+        )
 
-    # Comparaison directe avec les baselines existantes si le fichier est présent
     base_csv = out / "baselines_A_fc_gc_par_athlete.csv"
     if base_csv.exists():
         bdf = pd.read_csv(base_csv)
@@ -343,30 +384,11 @@ def main() -> None:
                 f"Pearson r = {g['Pearson_r'].mean():.3f}"
             )
 
-    # 2. Pré-entraînement final sur TOUS les athlètes GC pour produire le checkpoint Phase 2
-    ckpt_path = out / "checkpoints" / "lstm_encoder_phase1.pt"
-    if not args.skip_full_encoder:
-        print("\nPré-entraînement de l'encodeur final sur tous les athlètes GoldenCheetah …")
-        all_idx = np.arange(len(gcw))
-        tr_idx, val_idx = split_train_val_by_ride(all_idx, gcw.groups, gcw.ride, val_frac=0.10, seed=seed)
-        full_model, full_hist = train_one_model(norm.X[tr_idx], norm.y[tr_idx], norm.X[val_idx], norm.y[val_idx],
-                                                args, seed=seed)
-        full_model.save_encoder(
-            ckpt_path,
-            extra={
-                "dataset": "ajto/GoldenCheetah" if not args.synthetic else "synthetic",
-                "n_windows": int(len(gcw)),
-                "loao_summary": {k: round(float(v), 4) for k, v in summary.items()},
-                "best_val_loss": round(min(h["val_loss"] for h in full_hist), 5),
-            },
-        )
-        lines.append("")
-        lines.append(f"Encodeur pré-entraîné sauvegardé : {ckpt_path}")
-
     lines.append(f"Durée totale : {time.time() - t_all:.1f} s")
     lines.append("=" * 95)
     report = "\n".join(lines)
-    (out / "phase1_lstm_resume.txt").write_text(report + "\n", encoding="utf-8")
+    tag = "comparatif" if len(arches) > 1 else arches[0]
+    (out / f"phase1_{tag}_resume.txt").write_text(report + "\n", encoding="utf-8")
     print("\n" + report)
 
 
