@@ -82,6 +82,43 @@ def compute_causal_fatigue(
     return out
 
 
+def augment_phase2_batch(
+    xb: torch.Tensor,
+    scale_std: float = 0.06,
+    jitter_std: float = 0.02,
+    warp_strength: float = 0.10,
+) -> torch.Tensor:
+    """Augmentation physiologique sur les fenêtres de puissance (Phase 2, entraînement uniquement) :
+      1. Magnitude Scaling : multiplication par un facteur aléatoire N(1, scale_std), borné à [0.85, 1.15]
+         (modéré pour rester cohérent avec la cible lactate y inchangée).
+      2. Time Warping      : étirement/contraction douce de l'axe temporel (alignée sur la fin t).
+      3. Jittering         : léger bruit gaussien (bruit capteur / variations de pédalage).
+    """
+    B, L = xb.shape
+    x = xb.clone()
+
+    # 1. Time Warping (grille temporelle monotone déformée, fixée à 0 et L-1)
+    if warp_strength > 0:
+        t_base = torch.linspace(0.0, 1.0, L, device=x.device).unsqueeze(0).expand(B, L)
+        amp = (torch.rand(B, 1, device=x.device) * 2.0 - 1.0) * warp_strength
+        t_warp = (t_base + amp * torch.sin(np.pi * t_base)).clamp(0.0, 1.0) * (L - 1)
+        idx0 = t_warp.floor().long().clamp(0, L - 2)
+        frac = t_warp - idx0.float()
+        x = x.gather(1, idx0) * (1.0 - frac) + x.gather(1, idx0 + 1) * frac
+
+    # 2. Magnitude Scaling
+    if scale_std > 0:
+        alpha = torch.empty((B, 1), device=x.device).normal_(1.0, scale_std).clamp_(0.85, 1.15)
+        x = x * alpha
+
+    # 3. Jittering (uniquement là où le cycliste pédale, x > 0)
+    if jitter_std > 0:
+        noise = torch.randn_like(x) * jitter_std
+        x = torch.where(x > 0, (x + noise).clamp_min(0.0), x)
+
+    return x
+
+
 def train_and_predict(
     model: LactateTransferModel,
     X_tr: torch.Tensor,
@@ -98,6 +135,7 @@ def train_and_predict(
     lr: float,
     weight_decay: float,
     finetune: bool,
+    augment: bool = False,
 ) -> np.ndarray:
     model.to(DEVICE)
     head_params = list(model.lactate_head.parameters()) + list(model.linear_skip.parameters())
@@ -125,7 +163,8 @@ def train_and_predict(
             if len(idx) < 2:
                 continue  # BatchNorm1d nécessite au moins 2 exemples
             opt.zero_grad(set_to_none=True)
-            pred = model(X_tr[idx], hr_tr[idx], z_tr[idx], fat_tr[idx])
+            xb_in = augment_phase2_batch(X_tr[idx]) if augment else X_tr[idx]
+            pred = model(xb_in, hr_tr[idx], z_tr[idx], fat_tr[idx])
             loss = loss_fn(pred, y_tr[idx])
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -248,6 +287,11 @@ def main() -> None:
     ap.add_argument("--dropout", type=float, default=0.25)
     ap.add_argument("--test-session", default=None,
                     help="ex. 'day3' pour entraîner uniquement sur day1+day2 et tester sur day3 (sinon LOAO complet)")
+    ap.add_argument("--calibrate-first-min", type=float, default=0.0,
+                    help="si > 0 (ex. 10), ajoute les X premières minutes de la séance de test en calibration "
+                         "avec un tampon strict (embargo) de 5 min (300 s) jeté avant le test.")
+    ap.add_argument("--augment", action="store_true",
+                    help="active Time Warping + Magnitude Scaling + Jittering en entraînement Phase 2")
     args = ap.parse_args()
 
     cfg = load_config()
@@ -296,32 +340,45 @@ def main() -> None:
     session_meta: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
 
     for f in folds:
-        # Calibration sans fuite : uniquement sur les séances d'entraînement
-        X_tr_raw, X_te_raw = kag.X[f.train_idx], kag.X[f.test_idx]
+        tr_idx, te_idx = f.train_idx, f.test_idx
+        if args.calibrate_first_min > 0:
+            t_te = kag.t_end[te_idx]
+            cut_s = args.calibrate_first_min * 60.0
+            embargo_s = float(cfg["window"]["length_s"])  # 300 s : aucune seconde de puissance partagée
+            cal_local = te_idx[t_te <= cut_s]
+            eval_local = te_idx[t_te >= cut_s + embargo_s]
+            if len(cal_local) and len(eval_local):
+                assert kag.t_end[eval_local].min() - kag.t_end[cal_local].max() >= embargo_s
+                tr_idx = np.concatenate([tr_idx, cal_local])
+                te_idx = eval_local
+
+        # Calibration sans fuite : uniquement sur les indices d'entraînement
+        X_tr_raw, X_te_raw = kag.X[tr_idx], kag.X[te_idx]
         active = (X_tr_raw == 0).mean(1) <= cfg["goldencheetah"]["max_zero_frac"]
         p_ref = float(np.percentile(X_tr_raw[active].mean(1), cfg["normalization"]["power_ref_q"]))
-        hr_max = float(args.hr_max) if args.hr_max is not None else float(np.percentile(kag.hr[f.train_idx], 99.5))
+        hr_max = float(args.hr_max) if args.hr_max is not None else float(np.percentile(kag.hr[tr_idx], 99.5))
 
         # Indicateurs causaux de fatigue longue (0..t_end), standardisés sur le train uniquement
         fat_all = compute_causal_fatigue(sessions, kag.groups, kag.t_end, p_ref)
-        f_mu, f_sd = fat_all[f.train_idx].mean(0), fat_all[f.train_idx].std(0) + 1e-6
-        fat_tr = torch.as_tensor((fat_all[f.train_idx] - f_mu) / f_sd, dtype=torch.float32, device=DEVICE)
-        fat_te = torch.as_tensor((fat_all[f.test_idx] - f_mu) / f_sd, dtype=torch.float32, device=DEVICE)
+        f_mu, f_sd = fat_all[tr_idx].mean(0), fat_all[tr_idx].std(0) + 1e-6
+        fat_tr = torch.as_tensor((fat_all[tr_idx] - f_mu) / f_sd, dtype=torch.float32, device=DEVICE)
+        fat_te = torch.as_tensor((fat_all[te_idx] - f_mu) / f_sd, dtype=torch.float32, device=DEVICE)
 
-        y_tr_raw, y_te_raw = kag.y[f.train_idx], kag.y[f.test_idx]
+        y_tr_raw, y_te_raw = kag.y[tr_idx], kag.y[te_idx]
         y_mean, y_std = float(y_tr_raw.mean()), float(y_tr_raw.std() + 1e-6)
         session_preds[f.name] = {}
-        session_meta[f.name] = (kag.t_end[f.test_idx] / 60.0, y_te_raw, X_te_raw.mean(1), hr_end[f.test_idx])
+        session_meta[f.name] = (kag.t_end[te_idx] / 60.0, y_te_raw, X_te_raw.mean(1), hr_end[te_idx])
 
         X_tr = torch.as_tensor(X_tr_raw / p_ref, dtype=torch.float32, device=DEVICE)
         X_te = torch.as_tensor(X_te_raw / p_ref, dtype=torch.float32, device=DEVICE)
         y_tr = torch.as_tensor((y_tr_raw - y_mean) / y_std, dtype=torch.float32, device=DEVICE)
 
-        hr_tr_pct, z_tr = zone_extractor(torch.as_tensor(hr_end[f.train_idx], device=DEVICE), hr_max)
-        hr_te_pct, z_te = zone_extractor(torch.as_tensor(hr_end[f.test_idx], device=DEVICE), hr_max)
+        hr_tr_pct, z_tr = zone_extractor(torch.as_tensor(hr_end[tr_idx], device=DEVICE), hr_max)
+        hr_te_pct, z_te = zone_extractor(torch.as_tensor(hr_end[te_idx], device=DEVICE), hr_max)
 
-        print(f"Pli test = {f.name} (train={len(f.train_idx)}, test={len(f.test_idx)}, "
-              f"P90={p_ref:.0f} W, FCmax={hr_max:.0f} bpm)")
+        cal_note = f", cal={args.calibrate_first_min:.0f}m+embargo 5m" if args.calibrate_first_min > 0 else ""
+        print(f"Pli test = {f.name} (train={len(tr_idx)}, test={len(te_idx)}, "
+              f"P90={p_ref:.0f} W, FCmax={hr_max:.0f} bpm{cal_note})")
 
         for arch, base_encoder, latent_dim, _ in encoders:
             for suffix, freeze, use_hr, use_fat in variants:
@@ -342,7 +399,7 @@ def main() -> None:
                     pred_norm = train_and_predict(
                         model, X_tr, hr_tr_pct, z_tr, fat_tr, y_tr, X_te, hr_te_pct, z_te, fat_te,
                         epochs=args.epochs, batch_size=args.batch_size, lr=args.lr,
-                        weight_decay=args.weight_decay, finetune=not freeze,
+                        weight_decay=args.weight_decay, finetune=not freeze, augment=args.augment,
                     )
                     pred_la = pred_norm * y_std + y_mean
                     seed_preds.append(pred_la)

@@ -189,22 +189,25 @@ En Phase 2, les encodeurs pré-entraînés (LSTM et PatchTST) sont transférés 
 Baseline moyenne & $2{,}983$ & $3{,}423$ & --- \\
 Baseline Ridge (puissance seule) & $2{,}207$ & $\mathbf{2{,}599}$ & $0{,}534$ \\
 \midrule
-PatchTST gelé (puissance seule) & $2{,}504 \pm 0{,}085$ & $2{,}980 \pm 0{,}070$ & $0{,}643$ \\
-PatchTST gelé + FC \& Zones Z1--Z5 & $2{,}427 \pm 0{,}133$ & $2{,}925 \pm 0{,}127$ & $0{,}631$ \\
-PatchTST fine-tuné + FC \& Zones Z1--Z5 & $2{,}505 \pm 0{,}037$ & $3{,}035 \pm 0{,}030$ & $0{,}699$ \\
+PatchTST gelé (puissance seule) & $2{,}500 \pm 0{,}049$ & $3{,}007 \pm 0{,}041$ & $0{,}627$ \\
+PatchTST gelé + FC \& Zones Z1--Z5 & $2{,}442 \pm 0{,}118$ & $2{,}948 \pm 0{,}109$ & $0{,}633$ \\
+PatchTST fine-tuné + FC \& Zones Z1--Z5 & $2{,}641 \pm 0{,}078$ & $3{,}192 \pm 0{,}086$ & $0{,}699$ \\
+PatchTST fine-tuné + FC \& Fatigue longue & $2{,}511 \pm 0{,}074$ & $2{,}995 \pm 0{,}096$ & $0{,}827$ \\
 \midrule
-LSTM gelé (puissance seule) & $2{,}284 \pm 0{,}017$ & $2{,}834 \pm 0{,}030$ & $0{,}658$ \\
-LSTM gelé + FC \& Zones Z1--Z5 & $2{,}192 \pm 0{,}011$ & $2{,}750 \pm 0{,}015$ & $0{,}683$ \\
-\textbf{LSTM fine-tuné + FC \& Zones Z1--Z5} & $\mathbf{2{,}179 \pm 0{,}006}$ & $2{,}668 \pm 0{,}016$ & $\mathbf{0{,}705}$ \\
+LSTM gelé (puissance seule) & $2{,}301 \pm 0{,}002$ & $2{,}877 \pm 0{,}014$ & $0{,}658$ \\
+\textbf{LSTM gelé + FC \& Zones Z1--Z5} & $\mathbf{2{,}179 \pm 0{,}014}$ & $2{,}748 \pm 0{,}028$ & $0{,}687$ \\
+LSTM fine-tuné + FC \& Zones Z1--Z5 & $2{,}183 \pm 0{,}008$ & $2{,}679 \pm 0{,}022$ & $0{,}713$ \\
+\textbf{LSTM fine-tuné + FC \& Fatigue longue} & $2{,}286 \pm 0{,}055$ & $2{,}734 \pm 0{,}079$ & $\mathbf{0{,}886}$ \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Trois enseignements ressortent nettement :
+Quatre enseignements majeurs ressortent :
 \begin{enumerate}
-    \item \textbf{Apport du contexte cardiaque :} l'injection de la FC réelle et des zones Z1--Z5 réduit systématiquement l'erreur pour les deux architectures (LSTM gelé : $2{,}284 \to 2{,}192\,\mathrm{mmol/L}$, PatchTST gelé : $2{,}504 \to 2{,}427\,\mathrm{mmol/L}$).
-    \item \textbf{Supériorité et stabilité du LSTM sur petit jeu cible :} le LSTM fine-tuné + FC obtient la meilleure MAE ($2{,}179 \pm 0{,}006\,\mathrm{mmol/L}$), bat la baseline Ridge en MAE et augmente fortement la corrélation de Pearson ($0{,}534 \to 0{,}705$), avec une variance entre graines très faible ($\pm 0{,}006$) par rapport à PatchTST ($\pm 0{,}037\text{--}0{,}133$).
-    \item \textbf{Effet séance (\texttt{day3}) :} la séance \texttt{day3} reste la plus difficile ($3{,}40\,\mathrm{mmol/L}$ de MAE contre $1{,}27$ sur \texttt{day1} et $1{,}78$ sur \texttt{day2}), traduisant un décalage de profil métabolique entre séances.
+    \item \textbf{Apport du contexte cardiaque :} l'injection de la FC réelle et des zones Z1--Z5 améliore systématiquement les deux architectures et permet au LSTM (\texttt{lstm\_gele\_puissance\_fc}, $\mathrm{MAE} = 2{,}179 \pm 0{,}014\,\mathrm{mmol/L}$) de battre la baseline Ridge ($2{,}207\,\mathrm{mmol/L}$).
+    \item \textbf{Apport décisif de la mémoire longue (fatigue anaérobie 15--20\,min) :} l'ajout des 3 indicateurs causaux de charge cumulée fait bondir la corrélation de Pearson moyenne de $0{,}534$ (Ridge) et $0{,}713$ (LSTM+FC) à $\mathbf{0{,}886}$ ($r = 0{,}919$ sur \texttt{day1}, $r = 0{,}921$ sur \texttt{day2} avec $\mathrm{MAE} = 1{,}496\,\mathrm{mmol/L}$, et $r = 0{,}817$ sur \texttt{day3}), tout en corrigeant l'erreur au repos en début de séance.
+    \item \textbf{Supériorité et stabilité du LSTM sur petit jeu cible :} le LSTM surpasse PatchTST dans toutes les configurations en Phase 2, avec une variance entre graines nettement plus faible.
+    \item \textbf{Limite identifiée sur \texttt{day3} :} cette séance comporte des sprints maximaux à $778\,\mathrm{W}$ et un plateau à $10\text{--}11\,\mathrm{mmol/L}$ jamais rencontrés dans \texttt{day1}+\texttt{day2} (max $350\text{--}596\,\mathrm{W}$). Le modèle avec mémoire longue capture fidèlement la forme de la cinétique ($r = 0{,}82\text{--}0{,}83$), mais sous-estime l'amplitude absolue par manque d'exemples similaires en entraînement.
 \end{enumerate}
 
 \end{document}
