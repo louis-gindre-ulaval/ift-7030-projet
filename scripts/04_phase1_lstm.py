@@ -121,6 +121,25 @@ def predict_model(model: nn.Module, X: np.ndarray, batch_size: int = 512) -> np.
     return np.concatenate(preds)
 
 
+def augment_power_batch(xb: torch.Tensor, scale_std: float = 0.08, pause_prob: float = 0.15) -> torch.Tensor:
+    """Augmentation légère pour rapprocher GC des protocoles par paliers de Kaggle (uniquement en train).
+
+    - Légère variation d'échelle (×[0.85, 1.15]) : robustesse aux petites erreurs de P90.
+    - Pause courte à 0 W (20–60 s) sur `pause_prob` des fenêtres, loin des 20 dernières secondes
+      pour ne pas invalider la cible HR(t) à la fin de la fenêtre.
+    """
+    x = xb.clone()
+    scale = torch.empty((len(x), 1), device=x.device).normal_(1.0, scale_std).clamp_(0.85, 1.15)
+    x = x * scale
+    if pause_prob > 0 and x.shape[1] >= 120:
+        mask = torch.rand(len(x), device=x.device) < pause_prob
+        for i in torch.nonzero(mask, as_tuple=False).flatten():
+            dur = int(torch.randint(20, 61, (1,), device=x.device).item())
+            start = int(torch.randint(0, x.shape[1] - dur - 30, (1,), device=x.device).item())
+            x[i, start : start + dur] = 0.0
+    return x
+
+
 def train_one_model(
     X_tr: np.ndarray,
     y_tr: np.ndarray,
@@ -155,6 +174,8 @@ def train_one_model(
         model.train()
         tr_sum, tr_n = 0.0, 0
         for xb, yb in tr_loader:
+            if args.augment:
+                xb = augment_power_batch(xb)
             opt.zero_grad(set_to_none=True)
             with torch.amp.autocast(DEVICE.type, enabled=USE_AMP):
                 pred = model(xb)
@@ -226,10 +247,16 @@ def main() -> None:
     ap.add_argument("--batch-size", type=int, default=256)
     ap.add_argument("--lr", type=float, default=2e-3)
     ap.add_argument("--weight-decay", type=float, default=1e-4)
+    ap.add_argument("--max-zero-frac", type=float, default=None,
+                    help="remplace configs/default.yaml (ex. 0.9 pour inclure les fenêtres de repos)")
+    ap.add_argument("--augment", action="store_true",
+                    help="active l'augmentation (échelle puissance + courtes pauses à 0 W)")
     ap.add_argument("--skip-full-encoder", action="store_true", help="ne réentraîne pas l'encodeur final sur tout GC")
     args = ap.parse_args()
 
     cfg = load_config()
+    if args.max_zero_frac is not None:
+        cfg["goldencheetah"]["max_zero_frac"] = args.max_zero_frac
     seed = cfg["seed"]
     out = results_dir(cfg, args.synthetic)
 

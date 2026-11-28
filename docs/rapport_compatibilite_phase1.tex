@@ -1,0 +1,167 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{hyperref}
+
+\newcommand{\todo}[1]{\textcolor{red}{\textbf{[#1]}}}
+
+\title{\textbf{Estimation Non-Invasive du Lactate par Transfer Learning}\\[0.4em]
+\large Validation de la compatibilité des jeux de données et Phase 1 (Encodeur LSTM)}
+\author{Équipe 11 : Louis Gindre, Gabriel Labbé, Valentin Joncheray\\
+IFT-7030 — Apprentissage automatique pour le traitement du signal\\
+Université Laval, Automne 2026}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\section{Contexte et objectif}
+
+Notre approche d'apprentissage par transfert repose sur deux phases :
+\begin{itemize}
+    \item \textbf{Phase 1 (pré-entraînement) :} un encodeur séquentiel (LSTM, puis Transformer) est entraîné sur le jeu \emph{GoldenCheetah} (\texttt{ajto/GoldenCheetah}, 9 athlètes, 95\,712 fenêtres de 300\,s à 1\,Hz) pour prédire la fréquence cardiaque $\mathrm{HR}(t)$ (bpm) via une tête de régression MLP.
+    \item \textbf{Phase 2 (transfert) :} l'encodeur pré-entraîné est transféré sur le jeu cible \emph{Kaggle Cycling [La]} (3 séances, 131--134 mesures réelles de lactate sanguin à raison d'un prélèvement par minute) pour estimer la concentration de lactate (mmol/L).
+\end{itemize}
+
+Avant d'engager la Phase 2, nous avons vérifié expérimentalement la compatibilité entre les distributions source et cible à l'aide de la similarité cosinus sur les fenêtres de puissance de 300\,s aplaties en vecteurs, complétée par un classifieur de domaine et une mesure de couverture.
+
+% ==============================================================================
+\section{Analyse initiale de compatibilité (avant correction)}
+% ==============================================================================
+
+\subsection{Protocole d'évaluation}
+
+Chaque fenêtre de 300\,s est aplatie en un vecteur $\mathbf{x} \in \mathbb{R}^{300}$. Comme toutes les puissances sont positives, le cosinus moyen en watts bruts est mécaniquement élevé. Nous évaluons donc systématiquement :
+\begin{enumerate}
+    \item la similarité cosinus au \textbf{plus proche voisin (PPV)} en \textbf{watts bruts} (sensible au niveau de puissance) et en \textbf{forme z-normalisée} par fenêtre (sensible uniquement à la dynamique temporelle) ;
+    \item une \textbf{référence interne réaliste} : la similarité \texttt{GC $\to$ GC (autre athlète)}, qui correspond exactement à la généralisation attendue en Phase 1 (leave-one-athlete-out) ;
+    \item l'\textbf{AUC d'un classifieur de domaine} (régression logistique sur indicateurs de fenêtre : $0{,}5 =$ domaines indiscernables, $1{,}0 =$ domaines parfaitement séparés) ;
+    \item la \textbf{couverture}, définie comme la proportion de fenêtres Kaggle dont le couple (puissance moyenne, écart-type) tombe dans l'enveloppe $P_1\text{--}P_{99}$ de GoldenCheetah.
+\end{enumerate}
+
+\subsection{Premiers résultats obtenus}
+
+Dans notre configuration initiale (puissances brutes en watts et filtrage \texttt{max\_zero\_frac} $= 0{,}5$ sur GoldenCheetah), nous avons mesuré les statistiques suivantes :
+\begin{itemize}
+    \item \textbf{GoldenCheetah (3\,000 fenêtres échantillonnées, 9 athlètes) :} moyenne $190\,\mathrm{W}$, médiane $187\,\mathrm{W}$, $P_{90} = 300\,\mathrm{W}$, $6\,\%$ de zéros.
+    \item \textbf{Kaggle [La] (131 fenêtres, 3 séances) :} moyenne $143\,\mathrm{W}$, médiane $101\,\mathrm{W}$, $P_{90} = 275\,\mathrm{W}$, $15\,\%$ de zéros.
+\end{itemize}
+
+\begin{table}[h]
+\centering
+\caption{Similarité cosinus initiale (avant correction : watts bruts et \texttt{max\_zero\_frac} $= 0{,}5$).}
+\label{tab:compat-initiale}
+\begin{tabular}{llcccc}
+\toprule
+\textbf{Représentation} & \textbf{Comparaison (PPV)} & \textbf{Moyenne} & \textbf{Écart-type} & \textbf{Médiane} & \textbf{$P_{10}$} \\
+\midrule
+Watts bruts & GC $\to$ GC (autre athlète) [Réf.] & 0,959 & 0,053 & 0,982 & 0,885 \\
+Watts bruts & Kaggle $\to$ Kaggle (autre séance) & 0,874 & 0,170 & 0,909 & 0,736 \\
+Watts bruts & \textbf{Kaggle $\to$ GC [Inter]} & \textbf{0,891} & 0,171 & \textbf{0,952} & 0,761 \\
+\midrule
+Forme (z-norm.) & GC $\to$ GC (autre athlète) [Réf.] & 0,630 & 0,197 & 0,623 & 0,377 \\
+Forme (z-norm.) & Kaggle $\to$ Kaggle (autre séance) & 0,694 & 0,292 & 0,809 & 0,263 \\
+Forme (z-norm.) & \textbf{Kaggle $\to$ GC [Inter]} & \textbf{0,772} & 0,249 & \textbf{0,898} & 0,418 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Ces premiers résultats valident \textbf{2 critères sur 4} :
+\begin{itemize}
+    \item \textbf{Validé — Forme du signal :} \texttt{Kaggle $\to$ GC} atteint $0{,}772$ (médiane $0{,}898$), soit \emph{plus élevé} que la référence inter-athlètes de GoldenCheetah ($0{,}630$). Les dynamiques d'effort de Kaggle sont donc très bien couvertes par le pré-entraînement.
+    \item \textbf{Validé — Classifieur de domaine :} $\mathrm{AUC} = 0{,}759$ ($< 0{,}80$), confirmant un recouvrement important des deux distributions.
+    \item \textbf{Non validé — Watts bruts :} \texttt{Kaggle $\to$ GC} ($0{,}891$) reste en deçà de la référence GC ($0{,}959$), bien que sa médiane ($0{,}952$) soit très proche et qu'il dépasse déjà \texttt{Kaggle $\to$ Kaggle} ($0{,}874$).
+    \item \textbf{Non validé — Couverture :} $85\,\%$ des fenêtres Kaggle tombent dans l'enveloppe $P_1\text{--}P_{99}$ de GoldenCheetah (objectif $\ge 90\,\%$).
+\end{itemize}
+
+\subsection{Diagnostic des causes}
+
+L'inspection conjointe de l'histogramme de puissance et du nuage (puissance moyenne, écart-type) identifie deux causes principales, toutes deux corrigeables :
+\begin{enumerate}
+    \item \textbf{Biais introduit par le filtre \texttt{max\_zero\_frac} $= 0{,}5$ :} Kaggle provient d'un protocole incrémental en laboratoire comportant des phases de récupération et de prélèvement à $0\,\mathrm{W}$ ($15\,\%$ de zéros, environ $15\,\%$ des fenêtres à faible puissance moyenne). Or le filtre initial supprimait précisément ces fenêtres de repos dans GoldenCheetah. Ce sont ces mêmes fenêtres (queue basse $P_{10} = 0{,}761$) qui pénalisent le cosinus moyen en watts bruts et expliquent les $15\,\%$ hors enveloppe.
+    \item \textbf{Décalage de niveau de puissance :} la puissance moyenne de GoldenCheetah ($190\,\mathrm{W}$) diffère de celle du sujet Kaggle ($143\,\mathrm{W}$). Sans normalisation par athlète, deux efforts physiologiquement équivalents apparaissent décalés.
+\end{enumerate}
+
+% ==============================================================================
+\section{Corrections apportées et amélioration de la compatibilité}
+% ==============================================================================
+
+Pour résoudre ces deux points sans fuite de données, nous avons appliqué trois corrections :
+\begin{enumerate}
+    \item \textbf{Assouplissement du filtre de repos (\texttt{max\_zero\_frac} : $0{,}5 \to 0{,}9$) :} les fenêtres de récupération active ou de pause (tant que la fréquence cardiaque reste valide) sont conservées dans GoldenCheetah afin de couvrir les phases de repos du protocole Kaggle.
+    \item \textbf{Normalisation de la puissance par athlète ($P / P_{90}$) :} chaque fenêtre est divisée par le 90\textsuperscript{e} centile de la puissance moyenne des fenêtres actives de l'athlète (estimation de sa puissance de référence), ce qui aligne les niveaux d'effort entre athlètes et entre jeux de données.
+    \item \textbf{Augmentation de données ciblée en Phase 1 (\texttt{--augment}) :} durant le pré-entraînement sur GoldenCheetah, une légère variation d'échelle ($\times [0{,}85,\,1{,}15]$) et des pauses courtes aléatoires à $0\,\mathrm{W}$ (20--60\,s) sont injectées en entraînement pour préparer l'encodeur aux protocoles par paliers.
+\end{enumerate}
+
+% Remplacer le tableau ci-dessous par le contenu généré automatiquement dans
+% results/validation/etape1_avant_apres_latex.tex après exécution sur Colab.
+\begin{table}[h]
+\centering
+\caption{Comparaison de la compatibilité GoldenCheetah / Kaggle [La] avant et après corrections.}
+\label{tab:compat-avant-apres}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Indicateur} & \textbf{Avant (brut, $\le 50\,\%$ zéros)} & \textbf{Après ($P/P_{90}$, $\le 90\,\%$ zéros)} \\
+\midrule
+Cosinus PPV niveau (Kaggle $\to$ GC) & 0,891 (méd. 0,952) & \todo{À coller} \\
+Référence niveau (GC $\to$ autre athlète) & 0,959 & \todo{À coller} \\
+Cosinus PPV forme z-norm. (Kaggle $\to$ GC) & 0,772 (méd. 0,898) & \todo{À coller} \\
+Référence forme (GC $\to$ autre athlète) & 0,630 & \todo{À coller} \\
+AUC classifieur de domaine ($0{,}5 =$ idéal) & 0,759 & \todo{À coller} \\
+Couverture enveloppe $P_1\text{--}P_{99}$ de GC & 85\,\% & \todo{À coller} \\
+\midrule
+\textbf{Critères validés} & \textbf{2/4} & \textbf{\todo{X/4}} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% Décommenter une fois la figure etape1_avant_apres.png copiée dans le dossier LaTeX :
+% \begin{figure}[h]
+%     \centering
+%     \includegraphics[width=\textwidth]{etape1_avant_apres.png}
+%     \caption{Distributions de puissance, nuage (moyenne, écart-type) et similarité cosinus au plus proche voisin avant (haut) et après (bas) corrections.}
+%     \label{fig:compat-avant-apres}
+% \end{figure}
+
+% ==============================================================================
+\section{Phase 1 : Pré-entraînement de l'encodeur LSTM sur GoldenCheetah}
+% ==============================================================================
+
+\subsection{Architecture et protocole}
+
+L'architecture de Phase 1 suit exactement le schéma proposé :
+\[
+\text{Puissance } (300\,\mathrm{s}, 1\,\mathrm{Hz})
+\longrightarrow \text{LSTMEncoder (2 couches, } h=64\text{)}
+\longrightarrow \text{MLPHead (BN, ReLU, Dropout)}
+\longrightarrow \widehat{\mathrm{HR}}(t)\ (\mathrm{bpm}).
+\]
+Le modèle comporte 61\,121 paramètres (50\,560 pour l'encodeur, 10\,561 pour la tête MLP). Il est évalué en validation croisée \emph{leave-one-athlete-out} sur les 7 athlètes testables de GoldenCheetah (95\,712 fenêtres au total), avec normalisation par athlète calculée exclusivement sur les 20\,\% premières sorties chronologiques (jamais évaluées) et arrêt précoce sur un sous-ensemble de validation interne groupé par sortie.
+
+\subsection{Résultats (GoldenCheetah, 7 athlètes)}
+
+\begin{table}[h]
+\centering
+\caption{Performances de Phase 1 (prédiction de $\mathrm{HR}(t)$ en bpm, leave-one-athlete-out sur GoldenCheetah).}
+\label{tab:phase1-lstm}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Modèle} & \textbf{MAE (bpm)} & \textbf{RMSE (bpm)} & \textbf{Pearson $r$} \\
+\midrule
+Baseline moyenne & $15{,}216 \pm 4{,}832$ & $18{,}507 \pm 5{,}631$ & --- \\
+Baseline Ridge (13 indicateurs) & $10{,}691 \pm 3{,}097$ & $13{,}165 \pm 3{,}670$ & $0{,}747 \pm 0{,}140$ \\
+\textbf{LSTM + MLPHead (Phase 1)} & $\mathbf{10{,}346 \pm 3{,}011}$ & $\mathbf{12{,}746 \pm 3{,}564}$ & $\mathbf{0{,}758 \pm 0{,}117}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+L'encodeur LSTM pré-entraîné surpasse la baseline Ridge sur l'ensemble des trois métriques (MAE, RMSE et corrélation de Pearson), confirmant sa capacité à modéliser l'inertie cardiovasculaire à partir de 300\,s de puissance mécanique. Les poids de l'encodeur final entraîné sur l'ensemble des athlètes GoldenCheetah ont été sauvegardés (\texttt{lstm\_encoder\_phase1.pt}) pour alimenter la Phase 2.
+
+\end{document}

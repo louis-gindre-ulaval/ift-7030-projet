@@ -191,6 +191,32 @@ def subsample(w: Windows, n_max: int, rng) -> Windows:
     return Windows(w.X[i], w.athlete[i], w.ride[i])
 
 
+def filter_zero_frac(w: Windows, max_zero_frac: float) -> Windows:
+    """Ne conserve que les fenêtres ayant au plus `max_zero_frac` de valeurs nulles (repos)."""
+    keep = (w.X == 0).mean(1) <= max_zero_frac
+    return Windows(w.X[keep], w.athlete[keep], w.ride[keep])
+
+
+def normalize_p90(w: Windows, single_subject: bool = False) -> Windows:
+    """Divise la puissance par le 90e centile de la puissance moyenne des fenêtres (≈ FTP de l'athlète).
+
+    Aligne les niveaux de puissance entre cyclistes (identique à la normalisation de Phase 1).
+    Pour Kaggle (3 séances d'un seul sujet), `single_subject=True` calcule un seul P90 commun.
+    """
+    X = w.X.astype(float).copy()
+    if single_subject:
+        active = (X == 0).mean(1) <= 0.5
+        ref = float(np.percentile(X[active].mean(1), 90)) if active.any() else float(np.percentile(X.mean(1), 90))
+        X /= ref if ref > 0 else 1.0
+    else:
+        for a in np.unique(w.athlete):
+            m = w.athlete == a
+            active = m & ((X == 0).mean(1) <= 0.5)
+            ref = float(np.percentile(X[active].mean(1), 90)) if active.any() else float(np.percentile(X[m].mean(1), 90))
+            X[m] /= ref if ref > 0 else 1.0
+    return Windows(X, w.athlete, w.ride)
+
+
 # =============================================================================================
 # 2. Similarité cosinus (PyTorch, GPU si disponible)
 # =============================================================================================
@@ -297,23 +323,36 @@ def coverage(gc: Windows, kg: Windows) -> float:
 # =============================================================================================
 # 4. Rapport
 # =============================================================================================
-def verdict(tab: pd.DataFrame, auc: float, cov: float, tol: float) -> list[str]:
-    def get(rep, comp):
-        return tab[(tab.representation == rep) & (tab.comparaison == comp)].moyenne.item()
+def extract_summary(tab: pd.DataFrame, auc: float, cov: float, tol: float) -> dict:
+    def get(rep, comp, col="moyenne"):
+        return float(tab[(tab.representation == rep) & (tab.comparaison == comp)][col].item())
 
-    lines, ok = [], 0
-    for rep in ["watts bruts", "forme (z-norm.)"]:
-        ref = get(rep, "GC -> GC (autre athlète) [RÉFÉRENCE]")
-        inter = get(rep, "Kaggle -> GC [INTER]")
-        passed = inter >= ref - tol
-        ok += passed
-        lines.append(f"  [{'OK ' if passed else 'NON'}] {rep:16s}: Kaggle->GC = {inter:.3f}  vs  "
-                     f"GC->autre athlète GC = {ref:.3f}  (tolérance {tol})")
-    lines.append(f"  [{'OK ' if auc < 0.8 else 'NON'}] AUC classifieur de domaine = {auc:.3f} "
-                 "(< 0,8 souhaité ; 0,5 = indiscernables)")
-    lines.append(f"  [{'OK ' if cov >= 0.9 else 'NON'}] Couverture : {cov:.0%} des fenêtres Kaggle dans "
-                 "l'enveloppe (moyenne, écart-type) de GC (>= 90 % souhaité)")
-    ok += (auc < 0.8) + (cov >= 0.9)
+    raw_ref = get("watts bruts", "GC -> GC (autre athlète) [RÉFÉRENCE]")
+    raw_inter = get("watts bruts", "Kaggle -> GC [INTER]")
+    raw_med = get("watts bruts", "Kaggle -> GC [INTER]", "mediane")
+    shp_ref = get("forme (z-norm.)", "GC -> GC (autre athlète) [RÉFÉRENCE]")
+    shp_inter = get("forme (z-norm.)", "Kaggle -> GC [INTER]")
+    shp_med = get("forme (z-norm.)", "Kaggle -> GC [INTER]", "mediane")
+    ok = int(raw_inter >= raw_ref - tol) + int(shp_inter >= shp_ref - tol) + int(auc < 0.8) + int(cov >= 0.9)
+    return {
+        "raw_inter": raw_inter, "raw_med": raw_med, "raw_ref": raw_ref,
+        "shp_inter": shp_inter, "shp_med": shp_med, "shp_ref": shp_ref,
+        "auc": auc, "cov": cov, "criteres_ok": ok,
+    }
+
+
+def verdict(tab: pd.DataFrame, auc: float, cov: float, tol: float, unit: str = "watts bruts") -> list[str]:
+    s = extract_summary(tab, auc, cov, tol)
+    ok = s["criteres_ok"]
+    lines = [
+        f"  [{'OK ' if s['raw_inter'] >= s['raw_ref'] - tol else 'NON'}] {unit:16s}: "
+        f"Kaggle->GC = {s['raw_inter']:.3f} (méd. {s['raw_med']:.3f})  vs  GC->autre athlète GC = {s['raw_ref']:.3f}  (tolérance {tol})",
+        f"  [{'OK ' if s['shp_inter'] >= s['shp_ref'] - tol else 'NON'}] {'forme (z-norm.)':16s}: "
+        f"Kaggle->GC = {s['shp_inter']:.3f} (méd. {s['shp_med']:.3f})  vs  GC->autre athlète GC = {s['shp_ref']:.3f}  (tolérance {tol})",
+        f"  [{'OK ' if auc < 0.8 else 'NON'}] AUC classifieur de domaine = {auc:.3f} (< 0,8 souhaité ; 0,5 = indiscernables)",
+        f"  [{'OK ' if cov >= 0.9 else 'NON'}] Couverture : {cov:.0%} des fenêtres Kaggle dans "
+        "l'enveloppe (moyenne, écart-type) de GC (>= 90 % souhaité)",
+    ]
     concl = {4: "COMPATIBLES : le transfert est justifié par les données.",
              3: "PLUTÔT COMPATIBLES : transfert justifiable, en signalant le critère non rempli.",
              2: "PARTIELLEMENT COMPATIBLES : transfert possible mais à justifier (normalisation, filtrage).",
@@ -321,29 +360,72 @@ def verdict(tab: pd.DataFrame, auc: float, cov: float, tol: float) -> list[str]:
     return lines + ["", f"  => {ok}/4 critères remplis — {concl}"]
 
 
-def plot(gc: Windows, kg: Windows, tab: pd.DataFrame, out: Path):
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    fig, ax = plt.subplots(1, 3, figsize=(15, 4))
+def _plot_row(ax, gc: Windows, kg: Windows, tab: pd.DataFrame, unit_label: str, row_title: str = ""):
     bins = np.linspace(0, np.percentile(np.r_[gc.X.ravel(), kg.X.ravel()], 99.5), 60)
     ax[0].hist(gc.X.ravel(), bins, density=True, alpha=.6, label="GoldenCheetah")
     ax[0].hist(kg.X.ravel(), bins, density=True, alpha=.6, label="Kaggle [La]")
-    ax[0].set(title="Puissance seconde par seconde", xlabel="W", ylabel="densité"); ax[0].legend()
+    ax[0].set(title=f"{row_title}Puissance seconde par seconde", xlabel=unit_label, ylabel="densité")
+    ax[0].legend(fontsize=8)
 
     fg, fk = window_features(gc.X), window_features(kg.X)
     ax[1].scatter(fg[:, 0], fg[:, 1], s=3, alpha=.25, label="GoldenCheetah")
     ax[1].scatter(fk[:, 0], fk[:, 1], s=12, alpha=.8, label="Kaggle [La]")
-    ax[1].set(title="Fenêtres de 300 s", xlabel="puissance moyenne (W)", ylabel="écart-type (W)"); ax[1].legend()
+    ax[1].set(title="Fenêtres de 300 s", xlabel=f"puissance moyenne ({unit_label})", ylabel=f"écart-type ({unit_label})")
+    ax[1].legend(fontsize=8)
 
     nn = tab[tab.statistique == "plus proche voisin"]
     labels = [f"{c} — {r}" for r, c in zip(nn.representation, nn.comparaison)]
     colors = ["C3" if "INTER" in c else "C2" if "RÉFÉRENCE" in c else "C7" for c in nn.comparaison]
     ax[2].barh(labels, nn.moyenne, xerr=nn.ecart_type, color=colors)
-    ax[2].set(title="Cosinus au plus proche voisin", xlim=(0, 1.05)); ax[2].tick_params(axis="y", labelsize=7)
+    ax[2].set(title="Cosinus au plus proche voisin", xlim=(0, 1.05))
+    ax[2].tick_params(axis="y", labelsize=7)
     ax[2].invert_yaxis()
+
+
+def plot(gc: Windows, kg: Windows, tab: pd.DataFrame, out: Path, unit_label: str = "W"):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots(1, 3, figsize=(15, 4))
+    _plot_row(ax, gc, kg, tab, unit_label)
     fig.tight_layout(); fig.savefig(out, dpi=150); plt.close(fig)
+
+
+def plot_before_after(gc_b: Windows, kg_b: Windows, tab_b: pd.DataFrame,
+                      gc_a: Windows, kg_a: Windows, tab_a: pd.DataFrame, out: Path):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(2, 3, figsize=(15, 7.6))
+    _plot_row(axes[0], gc_b, kg_b, tab_b, "W", row_title="[AVANT] ")
+    _plot_row(axes[1], gc_a, kg_a, tab_a, "P / P90", row_title="[APRÈS] ")
+    fig.tight_layout(); fig.savefig(out, dpi=150); plt.close(fig)
+
+
+def latex_comparison_table(sb: dict, sa: dict) -> str:
+    return "\n".join([
+        r"\begin{table}[h]",
+        r"\centering",
+        r"\caption{Compatibilité GoldenCheetah / Kaggle [La] avant et après corrections (assouplissement \texttt{max\_zero\_frac} $0{,}5 \to 0{,}9$ et normalisation par athlète $P/P_{90}$).}",
+        r"\label{tab:compat-avant-apres}",
+        r"\begin{tabular}{lcc}",
+        r"\toprule",
+        r"\textbf{Indicateur} & \textbf{Avant (brut, $\le 50\%$ zéros)} & \textbf{Après ($P/P_{90}$, $\le 90\%$ zéros)} \\",
+        r"\midrule",
+        f"Cosinus PPV niveau (Kaggle $\\to$ GC) & {sb['raw_inter']:.3f} (méd. {sb['raw_med']:.3f}) & {sa['raw_inter']:.3f} (méd. {sa['raw_med']:.3f}) \\\\",
+        f"Référence niveau (GC $\\to$ autre athlète) & {sb['raw_ref']:.3f} & {sa['raw_ref']:.3f} \\\\",
+        f"Cosinus PPV forme z-norm. (Kaggle $\\to$ GC) & {sb['shp_inter']:.3f} (méd. {sb['shp_med']:.3f}) & {sa['shp_inter']:.3f} (méd. {sa['shp_med']:.3f}) \\\\",
+        f"Référence forme (GC $\\to$ autre athlète) & {sb['shp_ref']:.3f} & {sa['shp_ref']:.3f} \\\\",
+        f"AUC classifieur de domaine ($0{{,}}5 =$ idéal) & {sb['auc']:.3f} & {sa['auc']:.3f} \\\\",
+        f"Couverture enveloppe P1--P99 de GC & {sb['cov']*100:.0f}\\,\\% & {sa['cov']*100:.0f}\\,\\% \\\\",
+        r"\midrule",
+        f"\\textbf{{Critères validés}} & \\textbf{{{sb['criteres_ok']}/4}} & \\textbf{{{sa['criteres_ok']}/4}} \\\\",
+        r"\bottomrule",
+        r"\end{tabular}",
+        r"\end{table}",
+    ])
 
 
 def main():
@@ -351,6 +433,10 @@ def main():
     ap.add_argument("--gc-dir"); ap.add_argument("--kaggle-dir")
     ap.add_argument("--gc-npz"); ap.add_argument("--kaggle-npz")
     ap.add_argument("--n-gc", type=int, default=3000, help="nb max de fenêtres GC (le calcul est en O(N²))")
+    ap.add_argument("--max-zero-frac", type=float, default=0.5, help="part max de 0 W autorisée dans une fenêtre GC")
+    ap.add_argument("--norm-p90", action="store_true", help="normalise la puissance par athlète (P / P90)")
+    ap.add_argument("--compare", action="store_true",
+                    help="compare AVANT (max_zero_frac=0.5, brut) vs APRÈS (max_zero_frac=0.9, P/P90)")
     ap.add_argument("--tol", type=float, default=0.05, help="tolérance sur le cosinus pour le verdict")
     ap.add_argument("--out", default="results/validation")
     ap.add_argument("--seed", type=int, default=0)
@@ -361,25 +447,65 @@ def main():
     out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
 
     simulated = []
-    gc = (load_npz(args.gc_npz) if args.gc_npz else load_goldencheetah(args.gc_dir) if args.gc_dir
-          else simulated.append("GoldenCheetah") or simulate_goldencheetah(rng))
-    kg = (load_npz(args.kaggle_npz) if args.kaggle_npz else load_kaggle(args.kaggle_dir) if args.kaggle_dir
-          else simulated.append("Kaggle") or simulate_kaggle(rng))
-    gc = subsample(gc, args.n_gc, rng)
+    load_zf = 1.0 if args.compare else args.max_zero_frac
+    gc_all = (load_npz(args.gc_npz) if args.gc_npz else load_goldencheetah(args.gc_dir, max_zero_frac=load_zf)
+              if args.gc_dir else simulated.append("GoldenCheetah") or simulate_goldencheetah(rng))
+    kg_all = (load_npz(args.kaggle_npz) if args.kaggle_npz else load_kaggle(args.kaggle_dir) if args.kaggle_dir
+              else simulated.append("Kaggle") or simulate_kaggle(rng))
+
+    if args.compare:
+        gc_b = subsample(filter_zero_frac(gc_all, 0.5), args.n_gc, np.random.default_rng(args.seed))
+        kg_b = kg_all
+        tab_b = cosine_report(gc_b, kg_b)
+        auc_b, cov_b = domain_auc(gc_b, kg_b, args.seed), coverage(gc_b, kg_b)
+        sb = extract_summary(tab_b, auc_b, cov_b, args.tol)
+
+        gc_a = normalize_p90(subsample(filter_zero_frac(gc_all, 0.9), args.n_gc, np.random.default_rng(args.seed)))
+        kg_a = normalize_p90(kg_all, single_subject=True)
+        tab_a = cosine_report(gc_a, kg_a)
+        auc_a, cov_a = domain_auc(gc_a, kg_a, args.seed), coverage(gc_a, kg_a)
+        sa = extract_summary(tab_a, auc_a, cov_a, args.tol)
+
+        plot_before_after(gc_b, kg_b, tab_b, gc_a, kg_a, tab_a, out / "etape1_avant_apres.png")
+        comp_df = pd.DataFrame([{"configuration": "avant_brut_zf50", **sb},
+                                {"configuration": "apres_p90_zf90", **sa}])
+        comp_df.round(4).to_csv(out / "etape1_avant_apres.csv", index=False)
+        tex = latex_comparison_table(sb, sa)
+        (out / "etape1_avant_apres_latex.tex").write_text(tex + "\n", encoding="utf-8")
+
+        sep = "=" * 100
+        lines = [sep, "COMPARAISON AVANT / APRÈS — COMPATIBILITÉ GoldenCheetah / Kaggle [La]", sep,
+                 f"Device : {DEVICE}"]
+        if simulated:
+            lines.append(f"!!! DONNÉES SIMULÉES ({', '.join(simulated)}) — relancez avec --gc-dir et --kaggle-dir !!!")
+        lines += ["", "--- AVANT (watts bruts, max_zero_frac = 0.5) ---"] + verdict(tab_b, auc_b, cov_b, args.tol, "watts bruts")
+        lines += ["", "--- APRÈS (normalisation P/P90, max_zero_frac = 0.9) ---"] + verdict(tab_a, auc_a, cov_a, args.tol, "puissance P/P90")
+        lines += ["", "Tableau LaTeX prêt à coller (sauvegardé dans etape1_avant_apres_latex.tex) :", "", tex, sep]
+        text = "\n".join(lines)
+        (out / "etape1_avant_apres_rapport.txt").write_text(text + "\n", encoding="utf-8")
+        print(text)
+        return
+
+    gc = subsample(filter_zero_frac(gc_all, args.max_zero_frac), args.n_gc, rng)
+    kg = kg_all
+    unit_label, unit_name = ("P / P90", "puissance P/P90") if args.norm_p90 else ("W", "watts bruts")
+    if args.norm_p90:
+        gc = normalize_p90(gc)
+        kg = normalize_p90(kg, single_subject=True)
 
     tab = cosine_report(gc, kg)
     auc, cov = domain_auc(gc, kg, args.seed), coverage(gc, kg)
     tab.round(3).to_csv(out / "etape1_cosinus.csv", index=False)
-    plot(gc, kg, tab, out / "etape1_compatibilite.png")
+    plot(gc, kg, tab, out / "etape1_compatibilite.png", unit_label=unit_label)
 
     def desc(w: Windows, name):
         return (f"  {name:14s}: {len(w.X):5d} fenêtres, {len(np.unique(w.athlete))} athlète(s)/séance(s) | "
-                f"moyenne {w.X.mean():.0f} W, médiane {np.median(w.X):.0f} W, P90 {np.percentile(w.X, 90):.0f} W, "
-                f"{(w.X == 0).mean():.0%} de zéros")
+                f"moyenne {w.X.mean():.2f} {unit_label}, médiane {np.median(w.X):.2f} {unit_label}, "
+                f"P90 {np.percentile(w.X, 90):.2f} {unit_label}, {(w.X == 0).mean():.0%} de zéros")
 
     sep = "=" * 100
     report = [sep, "ÉTAPE 1 — COMPATIBILITÉ GoldenCheetah (source) / Kaggle Cycling [La] (cible)", sep,
-              f"Device : {DEVICE}"]
+              f"Device : {DEVICE} | max_zero_frac = {args.max_zero_frac} | norm_p90 = {args.norm_p90}"]
     if simulated:
         report.append(f"!!! DONNÉES SIMULÉES pour : {', '.join(simulated)} — ce rapport valide le CODE, "
                       "pas la compatibilité réelle des jeux !!!")
@@ -388,7 +514,7 @@ def main():
                tab.round(3).to_string(index=False), "",
                "Note : en forme z-normalisée, le cosinus MOYEN est ~0 par construction (fenêtres non alignées) ;",
                "       seule la version « plus proche voisin » y est informative.", "",
-               "Verdict :"] + verdict(tab, auc, cov, args.tol) + [
+               "Verdict :"] + verdict(tab, auc, cov, args.tol, unit_name) + [
                "", f"Fichiers : {out / 'etape1_cosinus.csv'}, {out / 'etape1_compatibilite.png'}", sep]
     text = "\n".join(report)
     (out / "etape1_rapport.txt").write_text(text + "\n", encoding="utf-8")
