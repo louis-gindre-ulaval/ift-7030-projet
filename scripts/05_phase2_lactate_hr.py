@@ -101,6 +101,92 @@ def train_and_predict(
         return model(X_te, hr_te, z_te).cpu().numpy()
 
 
+def plot_comparison_bars(summary: pd.DataFrame, base_csv: Path, out_path: Path) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, 2, figsize=(12.5, 4.2))
+    dfp = summary.iloc[::-1].reset_index(drop=True)  # meilleur en haut
+    colors = ["#1f77b4" if m.startswith("lstm") else "#ff7f0e" for m in dfp["modele"]]
+
+    axes[0].barh(dfp["modele"], dfp["MAE_mean"], xerr=dfp["MAE_std_graines"], color=colors, alpha=0.88)
+    axes[0].set(title="MAE (mmol/L) — plus bas = meilleur", xlabel="MAE (mmol/L)")
+    axes[0].grid(axis="x", alpha=0.3)
+
+    axes[1].barh(dfp["modele"], dfp["Pearson_r_mean"], color=colors, alpha=0.88)
+    axes[1].set(title="Corrélation de Pearson r — plus haut = meilleur", xlabel="Pearson r", xlim=(0, 1.0))
+    axes[1].grid(axis="x", alpha=0.3)
+    axes[1].set_yticklabels([])
+
+    if base_csv.exists():
+        bdf = pd.read_csv(base_csv)
+        for mname, style, col in [("ridge_indicateurs", "--", "green"), ("moyenne", ":", "gray")]:
+            g = bdf[bdf["modele"] == mname]
+            if len(g):
+                axes[0].axvline(g["MAE"].mean(), ls=style, color=col, lw=1.6, label=f"{mname} ({g['MAE'].mean():.2f})")
+                if g["Pearson_r"].notna().any():
+                    axes[1].axvline(g["Pearson_r"].mean(), ls=style, color=col, lw=1.6,
+                                    label=f"{mname} ({g['Pearson_r'].mean():.2f})")
+        axes[0].legend(fontsize=8)
+        axes[1].legend(fontsize=8)
+
+    fig.suptitle("Phase 2 — Comparatif LSTM vs PatchTST (bleu = LSTM, orange = PatchTST)", fontsize=11)
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=150)
+    plt.close(fig)
+
+
+def plot_session_timeseries(
+    session_name: str,
+    t_min: np.ndarray,
+    y_true: np.ndarray,
+    power_mean: np.ndarray,
+    hr_bpm: np.ndarray,
+    preds_by_model: dict[str, np.ndarray],
+    out_path: Path,
+) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(11, 6.2), sharex=True, gridspec_kw={"height_ratios": [2.2, 1]})
+    ax1.plot(t_min, y_true, "k-o", lw=2.0, ms=4, label="Lactate réel (prélèvements)")
+
+    # Sélectionne le meilleur modèle LSTM et le meilleur modèle PatchTST sur cette séance
+    for prefix, color, label_prefix in [("lstm", "#1f77b4", "LSTM"), ("patchtst", "#ff7f0e", "PatchTST")]:
+        cands = {k: v for k, v in preds_by_model.items() if k.startswith(prefix)}
+        if not cands:
+            continue
+        best_k = min(cands, key=lambda k: np.abs(cands[k] - y_true).mean())
+        mae = np.abs(cands[best_k] - y_true).mean()
+        r = float(np.corrcoef(y_true, cands[best_k])[0, 1]) if len(y_true) > 2 else float("nan")
+        ax1.plot(t_min, cands[best_k], "-", lw=2.0, color=color,
+                 label=f"{best_k} (MAE={mae:.2f}, r={r:.2f})")
+
+    ax1.set(title=f"Train : autres séances → Test : {session_name} — Lactate réel vs prédit",
+            ylabel="Lactate (mmol/L)")
+    ax1.grid(alpha=0.3)
+    ax1.legend(fontsize=9)
+
+    ax2.plot(t_min, power_mean, color="#2ca02c", lw=1.6, label="Puissance moy. 300 s (W)")
+    ax2.set(xlabel="Temps dans la séance (min)", ylabel="Puissance (W)")
+    ax2.grid(alpha=0.3)
+    ax2_r = ax2.twinx()
+    ax2_r.plot(t_min, hr_bpm, color="#d62728", lw=1.5, ls="--", label="FC réelle (bpm)")
+    ax2_r.set_ylabel("FC (bpm)", color="#d62728")
+
+    h1, l1 = ax2.get_legend_handles_labels()
+    h2, l2 = ax2_r.get_legend_handles_labels()
+    ax2.legend(h1 + h2, l1 + l2, loc="upper left", fontsize=8)
+
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=150)
+    plt.close(fig)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--synthetic", action="store_true")
@@ -116,6 +202,8 @@ def main() -> None:
     ap.add_argument("--weight-decay", type=float, default=1e-2)
     ap.add_argument("--head-hidden", type=int, default=64)
     ap.add_argument("--dropout", type=float, default=0.25)
+    ap.add_argument("--test-session", default=None,
+                    help="ex. 'day3' pour entraîner uniquement sur day1+day2 et tester sur day3 (sinon LOAO complet)")
     args = ap.parse_args()
 
     cfg = load_config()
@@ -143,6 +231,10 @@ def main() -> None:
         raise ValueError("Les fichiers Kaggle ne contiennent pas de colonne FC (hr).")
     hr_end = kag.hr[:, -1].astype(np.float32)  # FC réelle au moment exact du prélèvement de lactate
     folds = kaggle_session_folds(kag.groups)
+    if args.test_session:
+        folds = [f for f in folds if f.name == args.test_session]
+        if not folds:
+            raise ValueError(f"Séance '{args.test_session}' introuvable parmi {np.unique(kag.groups)}")
     zone_extractor = HRZoneFeatureExtractor().to(DEVICE)
 
     print(f"Kaggle [La] : {len(kag)} vraies mesures sur {len(folds)} séances | "
@@ -155,6 +247,9 @@ def main() -> None:
     ]
 
     fold_rows = []
+    session_preds: dict[str, dict[str, np.ndarray]] = {}
+    session_meta: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+
     for f in folds:
         # Calibration sans fuite : uniquement sur les séances d'entraînement
         X_tr_raw, X_te_raw = kag.X[f.train_idx], kag.X[f.test_idx]
@@ -164,6 +259,8 @@ def main() -> None:
 
         y_tr_raw, y_te_raw = kag.y[f.train_idx], kag.y[f.test_idx]
         y_mean, y_std = float(y_tr_raw.mean()), float(y_tr_raw.std() + 1e-6)
+        session_preds[f.name] = {}
+        session_meta[f.name] = (kag.t_end[f.test_idx] / 60.0, y_te_raw, X_te_raw.mean(1), hr_end[f.test_idx])
 
         X_tr = torch.as_tensor(X_tr_raw / p_ref, dtype=torch.float32, device=DEVICE)
         X_te = torch.as_tensor(X_te_raw / p_ref, dtype=torch.float32, device=DEVICE)
@@ -178,6 +275,7 @@ def main() -> None:
         for arch, base_encoder, latent_dim, _ in encoders:
             for suffix, freeze, use_hr in variants:
                 name = f"{arch}_{suffix}"
+                seed_preds = []
                 for seed in args.seeds:
                     set_seed(seed)
                     model = LactateTransferModel(
@@ -195,8 +293,10 @@ def main() -> None:
                         weight_decay=args.weight_decay, finetune=not freeze,
                     )
                     pred_la = pred_norm * y_std + y_mean
+                    seed_preds.append(pred_la)
                     m = regression_metrics(y_te_raw, pred_la)
                     fold_rows.append({"modele": name, "encodeur": arch, "graine": seed, "pli_test": f.name, **m})
+                session_preds[f.name][name] = np.mean(seed_preds, axis=0)
                 sub = [r for r in fold_rows if r["modele"] == name and r["pli_test"] == f.name]
                 print(f"  {name:32s} | MAE={np.mean([r['MAE'] for r in sub]):.3f}  "
                       f"RMSE={np.mean([r['RMSE'] for r in sub]):.3f}  "
@@ -220,16 +320,27 @@ def main() -> None:
     summary = pd.DataFrame(sum_rows).sort_values("MAE_mean").reset_index(drop=True)
     summary.round(3).to_csv(out / "phase2_lactate_resume.csv", index=False)
 
+    base_csv = out / "baselines_C_lactate_vraies_mesures.csv"
+    bars_path = out / "phase2_comparatif_barres.png"
+    plot_comparison_bars(summary, base_csv, bars_path)
+
+    # Graphique temporel réel vs prédit (priorité à day3 = train day1+day2 -> test day3)
+    target_ses = args.test_session or ("day3" if "day3" in session_preds else next(iter(session_preds)))
+    t_min, y_t, p_m, hr_s = session_meta[target_ses]
+    ts_path = out / f"phase2_train_autres_test_{target_ses}.png"
+    plot_session_timeseries(target_ses, t_min, y_t, p_m, hr_s, session_preds[target_ses], ts_path)
+
     lines = [
         "=" * 95,
         f"PHASE 2 — Transfer Learning Lactate ({'SYNTHÉTIQUE' if args.synthetic else 'RÉEL'}, "
-        f"leave-one-session-out, graines {args.seeds})",
+        f"{'test=' + args.test_session if args.test_session else 'leave-one-session-out'}, graines {args.seeds})",
         "=" * 95,
         summary.round(3).to_string(index=False),
     ]
-    base_csv = out / "baselines_C_lactate_vraies_mesures.csv"
     if base_csv.exists():
         bdf = pd.read_csv(base_csv)
+        if args.test_session:
+            bdf = bdf[bdf["pli_test"] == args.test_session]
         lines.append("")
         lines.append("Rappel baselines Semaine 1 (puissance seule, mêmes plis) :")
         for mname, g in bdf.groupby("modele", sort=False):
@@ -237,6 +348,7 @@ def main() -> None:
                 f"  {mname:22s}: MAE = {g['MAE'].mean():.3f} | RMSE = {g['RMSE'].mean():.3f} | "
                 f"Pearson r = {g['Pearson_r'].mean():.3f}"
             )
+    lines.append(f"\nGraphiques générés :\n  - {bars_path}\n  - {ts_path}")
     lines.append("=" * 95)
     report = "\n".join(lines)
     (out / "phase2_lactate_resume.txt").write_text(report + "\n", encoding="utf-8")

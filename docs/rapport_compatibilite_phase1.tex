@@ -156,19 +156,55 @@ Le modèle comporte 61\,121 paramètres (50\,560 pour l'encodeur, 10\,561 pour l
 
 \begin{table}[h]
 \centering
-\caption{Performances de Phase 1 (prédiction de $\mathrm{HR}(t)$ en bpm, leave-one-athlete-out sur GoldenCheetah).}
+\caption{Performances de Phase 1 (prédiction de $\mathrm{HR}(t)$ en bpm, leave-one-athlete-out sur GoldenCheetah, 7 athlètes).}
 \label{tab:phase1-lstm}
-\begin{tabular}{lccc}
+\begin{tabular}{lcccc}
 \toprule
-\textbf{Modèle} & \textbf{MAE (bpm)} & \textbf{RMSE (bpm)} & \textbf{Pearson $r$} \\
+\textbf{Modèle} & \textbf{Paramètres} & \textbf{MAE (bpm)} & \textbf{RMSE (bpm)} & \textbf{Pearson $r$} \\
 \midrule
-Baseline moyenne & $15{,}216 \pm 4{,}832$ & $18{,}507 \pm 5{,}631$ & --- \\
-Baseline Ridge (13 indicateurs) & $10{,}691 \pm 3{,}097$ & $13{,}165 \pm 3{,}670$ & $0{,}747 \pm 0{,}140$ \\
-\textbf{LSTM + MLPHead (Phase 1)} & $\mathbf{10{,}346 \pm 3{,}011}$ & $\mathbf{12{,}746 \pm 3{,}564}$ & $\mathbf{0{,}758 \pm 0{,}117}$ \\
+Baseline moyenne & --- & $15{,}216 \pm 4{,}832$ & $18{,}507 \pm 5{,}631$ & --- \\
+Baseline Ridge (13 indicateurs) & --- & $10{,}691 \pm 3{,}097$ & $13{,}165 \pm 3{,}670$ & $0{,}747 \pm 0{,}140$ \\
+PatchTST + MLPHead (Phase 1) & 80\,513 & $10{,}565 \pm 3{,}134$ & $13{,}057 \pm 3{,}598$ & $0{,}731 \pm 0{,}129$ \\
+\textbf{LSTM + MLPHead (Phase 1)} & \textbf{61\,121} & $\mathbf{10{,}346 \pm 3{,}011}$ & $\mathbf{12{,}746 \pm 3{,}564}$ & $\mathbf{0{,}758 \pm 0{,}117}$ \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-L'encodeur LSTM pré-entraîné surpasse la baseline Ridge sur l'ensemble des trois métriques (MAE, RMSE et corrélation de Pearson), confirmant sa capacité à modéliser l'inertie cardiovasculaire à partir de 300\,s de puissance mécanique. Les poids de l'encodeur final entraîné sur l'ensemble des athlètes GoldenCheetah ont été sauvegardés (\texttt{lstm\_encoder\_phase1.pt}) pour alimenter la Phase 2.
+Les deux architectures profondes surpassent la baseline Ridge en MAE et RMSE. Le LSTM (plus compact : 61\,121 paramètres contre 80\,513 pour PatchTST) obtient les meilleurs résultats sur l'ensemble des trois métriques.
+
+% ==============================================================================
+\section{Phase 2 : Transfert vers le lactate et injection du contexte cardiaque}
+% ==============================================================================
+
+En Phase 2, les encodeurs pré-entraînés (LSTM et PatchTST) sont transférés sur le jeu cible \emph{Kaggle Cycling [La]} (134 vraies mesures, validation croisée \emph{leave-one-session-out} sur 3 séances, moyennée sur 3 graines). Nous évaluons l'apport de l'injection directe de la fréquence cardiaque réelle normalisée ($\%\,\mathrm{FC}_{\max}$) et du vecteur One-Hot des 5 zones cardiaques (Z1--Z5) dans la tête MLP finale.
+
+\begin{table}[h]
+\centering
+\caption{Performances de Phase 2 (prédiction du lactate en mmol/L, leave-one-session-out sur Kaggle [La], 3 graines).}
+\label{tab:phase2-lactate}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Modèle} & \textbf{MAE (mmol/L)} & \textbf{RMSE (mmol/L)} & \textbf{Pearson $r$} \\
+\midrule
+Baseline moyenne & $2{,}983$ & $3{,}423$ & --- \\
+Baseline Ridge (puissance seule) & $2{,}207$ & $\mathbf{2{,}599}$ & $0{,}534$ \\
+\midrule
+PatchTST gelé (puissance seule) & $2{,}504 \pm 0{,}085$ & $2{,}980 \pm 0{,}070$ & $0{,}643$ \\
+PatchTST gelé + FC \& Zones Z1--Z5 & $2{,}427 \pm 0{,}133$ & $2{,}925 \pm 0{,}127$ & $0{,}631$ \\
+PatchTST fine-tuné + FC \& Zones Z1--Z5 & $2{,}505 \pm 0{,}037$ & $3{,}035 \pm 0{,}030$ & $0{,}699$ \\
+\midrule
+LSTM gelé (puissance seule) & $2{,}284 \pm 0{,}017$ & $2{,}834 \pm 0{,}030$ & $0{,}658$ \\
+LSTM gelé + FC \& Zones Z1--Z5 & $2{,}192 \pm 0{,}011$ & $2{,}750 \pm 0{,}015$ & $0{,}683$ \\
+\textbf{LSTM fine-tuné + FC \& Zones Z1--Z5} & $\mathbf{2{,}179 \pm 0{,}006}$ & $2{,}668 \pm 0{,}016$ & $\mathbf{0{,}705}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Trois enseignements ressortent nettement :
+\begin{enumerate}
+    \item \textbf{Apport du contexte cardiaque :} l'injection de la FC réelle et des zones Z1--Z5 réduit systématiquement l'erreur pour les deux architectures (LSTM gelé : $2{,}284 \to 2{,}192\,\mathrm{mmol/L}$, PatchTST gelé : $2{,}504 \to 2{,}427\,\mathrm{mmol/L}$).
+    \item \textbf{Supériorité et stabilité du LSTM sur petit jeu cible :} le LSTM fine-tuné + FC obtient la meilleure MAE ($2{,}179 \pm 0{,}006\,\mathrm{mmol/L}$), bat la baseline Ridge en MAE et augmente fortement la corrélation de Pearson ($0{,}534 \to 0{,}705$), avec une variance entre graines très faible ($\pm 0{,}006$) par rapport à PatchTST ($\pm 0{,}037\text{--}0{,}133$).
+    \item \textbf{Effet séance (\texttt{day3}) :} la séance \texttt{day3} reste la plus difficile ($3{,}40\,\mathrm{mmol/L}$ de MAE contre $1{,}27$ sur \texttt{day1} et $1{,}78$ sur \texttt{day2}), traduisant un décalage de profil métabolique entre séances.
+\end{enumerate}
 
 \end{document}
