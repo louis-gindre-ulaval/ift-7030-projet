@@ -48,6 +48,16 @@ models:                  # un encodeur par clé (nom = --model) ; la tête est c
     dropout: 0.1
     bidirectional: false
     pooling: last        # last = état caché final (cible = FC à la dernière seconde) | mean
+  transformer:           # patchs à la PatchTST, sans normalisation par fenêtre (voir models.py)
+    seq_len: 300         # = window.length_s
+    patch_len: 20        # 300 s -> 15 jetons de 20 s
+    patch_stride: 20     # = patch_len : patchs disjoints
+    d_model: 64          # même dimension de sortie que le LSTM -> tête identique
+    n_heads: 4
+    num_layers: 2
+    ff_dim: 64           # 57 k paramètres au total, contre 55 k pour le LSTM (comparaison à taille égale)
+    dropout: 0.1
+    pooling: last        # dernier jeton | mean
 
 train:                   # protocole commun à tous les encodeurs
   epochs: 40

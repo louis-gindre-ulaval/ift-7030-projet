@@ -35,7 +35,7 @@ All settings live in [`configs/default.yaml`](configs/default.yaml). Results go 
 | `scripts/01_inventory.py` | true lactate targets per session, GC windows per athlete, go/no-go decision |
 | `scripts/02_compatibility.py` | cosine similarity intra- vs inter-dataset, domain-classifier AUC, figure |
 | `scripts/03_baselines.py` | mean and ridge baselines for HR (GC) + normalisation ablation, zero-shot HR on Kaggle, lactate (Kaggle), leakage demo |
-| `scripts/04_train_phase1.py --model lstm` | phase 1 with a network, same folds as baseline A: `phase1_<model>_par_athlete.csv` (baseline columns + seed, epochs, time, parameters, GPU memory), predictions, loss history, summary with a per-athlete comparison to the ridge |
+| `scripts/04_train_phase1.py --model lstm\|transformer` | phase 1 with a network, same folds as baseline A: `phase1_<model>_par_athlete.csv` (baseline columns + seed, epochs, time, parameters, GPU memory), predictions, loss history, summary with a per-athlete comparison to the ridge |
 
 ## Methodological choices (and why)
 
@@ -77,7 +77,7 @@ src/lactate_tl/
   normalization.py          per-athlete HR / power normalisation, calibration rides
   splits.py                 leave-one-athlete / session-out folds, disjoint-window counts, leakage check
   features.py               window features for the non-deep baselines
-  models.py                 encoder registry (LSTM; Transformer to add) + shared 2-layer MLP head
+  models.py                 encoder registry (LSTM, patch Transformer) + shared 2-layer MLP head
   train.py                  generic training loop (AdamW, early stopping on whole held-out rides), deep CV
   baselines.py, metrics.py  cross-validation loop, MAE / RMSE / Pearson r
   compat.py                 dataset compatibility analysis

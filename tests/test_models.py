@@ -7,12 +7,14 @@ import pytest
 torch = pytest.importorskip("torch")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from lactate_tl.models import ENCODERS, LSTMEncoder, MLPHead, build_model  # noqa: E402
+from lactate_tl.models import ENCODERS, LSTMEncoder, MLPHead, PatchTransformerEncoder, build_model  # noqa: E402
 from lactate_tl.splits import leave_one_group_out  # noqa: E402
 from lactate_tl.train import (TrainConfig, average_seeds, cross_validate_deep, fit, grouped_val_split,  # noqa: E402
                               predict)
 
-MODELS_CFG = {"head": {"hidden": 16, "dropout": 0.0}, "lstm": {"hidden": 16, "num_layers": 1, "dropout": 0.0}}
+MODELS_CFG = {"head": {"hidden": 16, "dropout": 0.0}, "lstm": {"hidden": 16, "num_layers": 1, "dropout": 0.0},
+              "transformer": {"seq_len": 60, "patch_len": 10, "d_model": 16, "n_heads": 2, "num_layers": 1,
+                              "ff_dim": 16, "dropout": 0.0}}
 
 
 @pytest.mark.parametrize("bidirectional", [False, True])
@@ -25,9 +27,35 @@ def test_lstm_encoder_shapes(bidirectional, pooling):
     assert MLPHead(enc.out_dim, hidden=4)(z).shape == (5,)
 
 
+@pytest.mark.parametrize("pooling", ["last", "mean"])
+def test_transformer_encoder_shapes(pooling):
+    enc = PatchTransformerEncoder(seq_len=300, patch_len=20, d_model=16, n_heads=4, ff_dim=32, pooling=pooling)
+    assert enc.n_patches == 15 and enc.offset == 0
+    z = enc(torch.randn(5, 300))
+    assert z.shape == (5, 16)
+    assert enc(torch.randn(5, 300, 1)).shape == z.shape
+    with pytest.raises(ValueError):
+        enc(torch.randn(5, 200))
+
+
+def test_transformer_patches_aligned_on_last_second():
+    # (300 − 30) % 20 = 10 : on doit ignorer les 10 PREMIÈRES secondes, pas les dernières
+    enc = PatchTransformerEncoder(seq_len=300, patch_len=30, patch_stride=20, d_model=8, n_heads=2, ff_dim=8)
+    assert enc.offset == 10 and enc.n_patches == 14
+    x = torch.arange(300, dtype=torch.float32).unsqueeze(0)
+    p = enc.patchify(x)
+    assert p[0, -1, -1] == 299 and p[0, 0, 0] == 10
+    enc.eval()
+    y = x.clone(); y[0, -1] += 5.0
+    assert not torch.allclose(enc(x), enc(y))                           # la dernière seconde compte
+    y = x.clone(); y[0, :10] += 5.0
+    assert torch.allclose(enc(x), enc(y))                               # les secondes ignorées, non
+
+
 def test_build_model_uses_registry():
-    assert "lstm" in ENCODERS
+    assert {"lstm", "transformer"} <= set(ENCODERS)
     assert build_model("lstm", MODELS_CFG)(torch.randn(3, 300)).shape == (3,)
+    assert build_model("transformer", MODELS_CFG)(torch.randn(3, 60)).shape == (3,)
     with pytest.raises(KeyError):
         build_model("inconnu", MODELS_CFG)
 
@@ -51,11 +79,12 @@ def _toy(n=240, L=60, seed=0):
     return X, X[:, -20:].mean(1) - 1.0
 
 
-def test_fit_learns_and_restores_best():
+@pytest.mark.parametrize("name", ["lstm", "transformer"])
+def test_fit_learns_and_restores_best(name):
     X, y = _toy()
     tc = TrainConfig(epochs=25, batch_size=32, lr=5e-3, patience=25, val_frac=0.2, device="cpu")
     torch.manual_seed(0)
-    model = build_model("lstm", MODELS_CFG)
+    model = build_model(name, MODELS_CFG)
     before = np.mean((predict(model, X[200:], torch.device("cpu")) - y[200:]) ** 2)
     res = fit(model, X[:160], y[:160], X[160:200], y[160:200], tc, torch.device("cpu"))
     after = np.mean((predict(model, X[200:], torch.device("cpu")) - y[200:]) ** 2)
