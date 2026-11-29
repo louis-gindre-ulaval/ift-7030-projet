@@ -36,3 +36,28 @@ compat:
 
 baselines:
   ridge_alphas: [0.1, 1.0, 10.0, 100.0, 1000.0]
+
+# ---------------- Semaine 2 : réseaux (scripts/04_train_phase1.py) ----------------
+models:                  # un encodeur par clé (nom = --model) ; la tête est commune à tous
+  head:                  # MLP à 2 couches : Linear(out_dim, hidden) -> GELU -> Dropout -> Linear(hidden, 1)
+    hidden: 64
+    dropout: 0.1
+  lstm:
+    hidden: 64
+    num_layers: 2
+    dropout: 0.1
+    bidirectional: false
+    pooling: last        # last = état caché final (cible = FC à la dernière seconde) | mean
+
+train:                   # protocole commun à tous les encodeurs
+  epochs: 40
+  batch_size: 256
+  lr: 1.0e-3
+  weight_decay: 1.0e-4
+  patience: 6            # arrêt précoce sur la perte de validation (FC normalisée)
+  lr_patience: 2         # lr / 2 après 2 époques sans amélioration
+  grad_clip: 1.0
+  val_frac: 0.15         # 15 % des SORTIES de chaque athlète d'entraînement servent à l'arrêt précoce
+  loss: mse
+  device: auto
+  seeds: [0]             # plusieurs graines : --seeds 0 1 2

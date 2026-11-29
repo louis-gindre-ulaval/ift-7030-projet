@@ -35,6 +35,7 @@ All settings live in [`configs/default.yaml`](configs/default.yaml). Results go 
 | `scripts/01_inventory.py` | true lactate targets per session, GC windows per athlete, go/no-go decision |
 | `scripts/02_compatibility.py` | cosine similarity intra- vs inter-dataset, domain-classifier AUC, figure |
 | `scripts/03_baselines.py` | mean and ridge baselines for HR (GC) + normalisation ablation, zero-shot HR on Kaggle, lactate (Kaggle), leakage demo |
+| `scripts/04_train_phase1.py --model lstm` | phase 1 with a network, same folds as baseline A: `phase1_<model>_par_athlete.csv` (baseline columns + seed, epochs, time, parameters, GPU memory), predictions, loss history, summary with a per-athlete comparison to the ridge |
 
 ## Methodological choices (and why)
 
@@ -57,7 +58,12 @@ All settings live in [`configs/default.yaml`](configs/default.yaml). Results go 
    normalisation (mean predictor: 15.2), over 7 held-out athletes.
 4. **Baselines before deep models**: training-mean predictor and ridge regression on 13 window features
    (means, EWMAs with τ = 30–300 s, slope, zero fraction…). The deep models must beat these.
-5. **Compatibility check** requested in the proposal feedback: mean pairwise cosine similarity and
+5. **Same protocol for every network** (`train.py`). A network only differs by its encoder
+   (`models.py`: input `(B, 300)` → vector, registered with `@register_encoder`); the 2-layer head, the
+   folds, the optimiser and early stopping are shared. Early stopping uses 15 % of the *rides* of each
+   training athlete (whole rides, so no overlapping window is split between train and validation); the test
+   athlete is never seen. Settings: `models` and `train` sections of the config.
+6. **Compatibility check** requested in the proposal feedback: mean pairwise cosine similarity and
    nearest-neighbour cosine (raw watts and per-window z-normalised shape; GC→GC neighbours taken from another
    ride), plus a GC-vs-Kaggle domain-classifier AUC.
 
@@ -71,9 +77,11 @@ src/lactate_tl/
   normalization.py          per-athlete HR / power normalisation, calibration rides
   splits.py                 leave-one-athlete / session-out folds, disjoint-window counts, leakage check
   features.py               window features for the non-deep baselines
+  models.py                 encoder registry (LSTM; Transformer to add) + shared 2-layer MLP head
+  train.py                  generic training loop (AdamW, early stopping on whole held-out rides), deep CV
   baselines.py, metrics.py  cross-validation loop, MAE / RMSE / Pearson r
   compat.py                 dataset compatibility analysis
-scripts/                    numbered entry points (00 → 03)
+scripts/                    numbered entry points (00 → 04)
 tests/                      unit tests (pytest), incl. sample-time detection and leakage
 docs/                       data inventory and weekly notes (French)
 ```

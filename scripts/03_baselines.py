@@ -28,18 +28,15 @@ from lactate_tl.baselines import cross_validate, make_models, summarize  # noqa:
 from lactate_tl.features import window_features  # noqa: E402
 from lactate_tl.metrics import regression_metrics  # noqa: E402
 from lactate_tl.pipeline import (KAGGLE_SUBJECT, get_gc_windows, get_kaggle, kaggle_calibration,  # noqa: E402
-                                 normalize_gc, results_dir)
-from lactate_tl.splits import Fold, gc_athlete_folds, kaggle_session_folds  # noqa: E402
+                                 normalize_gc, phase1_folds, results_dir)
+from lactate_tl.splits import Fold, kaggle_session_folds  # noqa: E402
 
 
 def phase1_cv(cfg, gcw, models, hr_norm=None, power_norm=None):
     """Leave-one-athlete-out sur GC ; erreurs rapportées en bpm. Les plis ne dépendent pas de la normalisation."""
     nz = normalize_gc(cfg, gcw, hr_norm, power_norm)
     F, _ = window_features(nz.X)
-    folds = gc_athlete_folds(gcw.groups, gcw.ride, gcw.t_end, cfg["window"]["length_s"],
-                             cfg["goldencheetah"]["min_test_windows"], test_mask=~nz.calib)
-    if not folds:
-        raise SystemExit("Aucun athlète testable : baissez goldencheetah.min_test_windows dans la config.")
+    folds = phase1_folds(cfg, gcw, nz)
     per_fold, _ = cross_validate(models, F, nz.y, folds,
                                  to_unit=lambda v, idx: nz.hr.inverse(v, gcw.groups[idx]))
     return nz, F, folds, per_fold

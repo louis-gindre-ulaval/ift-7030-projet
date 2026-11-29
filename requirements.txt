@@ -8,4 +8,4 @@ pyarrow>=14
 kagglehub>=0.2
 huggingface_hub>=0.23
 pytest>=8
-# Semaine 2 (modèles) : torch>=2.2
+torch>=2.2

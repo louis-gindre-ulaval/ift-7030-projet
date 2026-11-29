@@ -11,6 +11,7 @@ from . import REPO_ROOT
 from .data import goldencheetah as gc
 from .data import kaggle_lactate as kl
 from .normalization import HRNormalizer, PowerNormalizer, calibration_mask
+from .splits import Fold, gc_athlete_folds
 
 
 def data_dirs(cfg: dict, synthetic: bool) -> tuple[Path, Path, str]:
@@ -75,6 +76,18 @@ def normalize_gc(cfg: dict, win: gc.GCWindows, hr_norm: str | None = None,
     pn = PowerNormalizer(power_norm or n["power_norm"], n["power_ref_q"]).fit(win.X[calib], win.groups[calib])
     return NormalizedGC(X=pn.transform(win.X, win.groups), y=hrn.transform(win.y_bpm, win.groups),
                         calib=calib, hr=hrn, power=pn)
+
+
+def phase1_folds(cfg: dict, win: gc.GCWindows, nz: NormalizedGC) -> list[Fold]:
+    """Plis leave-one-athlete-out de la phase 1, communs aux baselines et aux réseaux.
+
+    Ne dépendent pas de la normalisation choisie (seulement du masque de calibration).
+    """
+    folds = gc_athlete_folds(win.groups, win.ride, win.t_end, cfg["window"]["length_s"],
+                             cfg["goldencheetah"]["min_test_windows"], test_mask=~nz.calib)
+    if not folds:
+        raise SystemExit("Aucun athlète testable : baissez goldencheetah.min_test_windows dans la config.")
+    return folds
 
 
 def kaggle_calibration(cfg: dict, X: np.ndarray, hr_end: np.ndarray, sessions: np.ndarray, test_session: str,
