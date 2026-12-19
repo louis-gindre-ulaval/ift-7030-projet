@@ -1,3 +1,4 @@
+from .cnn1d import CNN1DEncoder, Phase1CNN1DHRModel
 from .lstm import LSTMEncoder, MLPHead, Phase1HRModel
 from .phase2 import (
     HRZoneFeatureExtractor,
@@ -9,6 +10,8 @@ from .phase2 import (
 from .transformer import PatchTSTEncoder, Phase1TransformerHRModel
 
 __all__ = [
+    "CNN1DEncoder",
+    "Phase1CNN1DHRModel",
     "LSTMEncoder",
     "MLPHead",
     "Phase1HRModel",

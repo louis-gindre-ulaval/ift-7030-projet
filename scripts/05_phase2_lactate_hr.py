@@ -176,15 +176,25 @@ def train_and_predict(
         return model(X_te, hr_te, z_te, fat_te).cpu().numpy()
 
 
+def _arch_color(model_name: str) -> str:
+    if model_name.startswith("lstm"):
+        return "#1f77b4"
+    if model_name.startswith("patchtst"):
+        return "#ff7f0e"
+    if model_name.startswith("cnn1d"):
+        return "#2ca02c"
+    return "#9467bd"
+
+
 def plot_comparison_bars(summary: pd.DataFrame, base_csv: Path, out_path: Path) -> None:
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(1, 2, figsize=(12.5, 4.2))
+    fig, axes = plt.subplots(1, 2, figsize=(12.5, max(4.2, 0.42 * len(summary) + 1.4)))
     dfp = summary.iloc[::-1].reset_index(drop=True)  # meilleur en haut
-    colors = ["#1f77b4" if m.startswith("lstm") else "#ff7f0e" for m in dfp["modele"]]
+    colors = [_arch_color(m) for m in dfp["modele"]]
 
     axes[0].barh(dfp["modele"], dfp["MAE_mean"], xerr=dfp["MAE_std_graines"], color=colors, alpha=0.88)
     axes[0].set(title="MAE (mmol/L) — plus bas = meilleur", xlabel="MAE (mmol/L)")
@@ -207,7 +217,14 @@ def plot_comparison_bars(summary: pd.DataFrame, base_csv: Path, out_path: Path) 
         axes[0].legend(fontsize=8)
         axes[1].legend(fontsize=8)
 
-    fig.suptitle("Phase 2 — Comparatif LSTM vs PatchTST (bleu = LSTM, orange = PatchTST)", fontsize=11)
+    legend_parts = []
+    if any(m.startswith("lstm") for m in dfp["modele"]):
+        legend_parts.append("bleu = LSTM")
+    if any(m.startswith("patchtst") for m in dfp["modele"]):
+        legend_parts.append("orange = PatchTST")
+    if any(m.startswith("cnn1d") for m in dfp["modele"]):
+        legend_parts.append("vert = CNN 1D")
+    fig.suptitle(f"Phase 2 — Comparatif des encodeurs ({', '.join(legend_parts)})", fontsize=11)
     fig.tight_layout()
     fig.savefig(out_path, dpi=150)
     plt.close(fig)
@@ -230,9 +247,9 @@ def plot_session_timeseries(
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(11, 6.2), sharex=True, gridspec_kw={"height_ratios": [2.2, 1]})
     ax1.plot(t_min, y_true, "k-o", lw=2.0, ms=4, label="Lactate réel (prélèvements)")
 
-    # Sélectionne le meilleur modèle LSTM et le meilleur modèle PatchTST sur cette séance
+    # Sélectionne le meilleur modèle par famille d'encodeur (LSTM, PatchTST, CNN 1D) sur cette séance
     plotted = set()
-    for prefix, color in [("lstm", "#1f77b4"), ("patchtst", "#ff7f0e")]:
+    for prefix, color in [("lstm", "#1f77b4"), ("patchtst", "#ff7f0e"), ("cnn1d", "#2ca02c")]:
         cands = {k: v for k, v in preds_by_model.items() if k.startswith(prefix)}
         if not cands:
             continue
@@ -274,8 +291,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--synthetic", action="store_true")
     ap.add_argument("--encoder-ckpts", nargs="+", default=None,
-                    help="un ou plusieurs checkpoints Phase 1 (ex. lstm_encoder_phase1.pt patchtst_encoder_phase1.pt). "
-                         "Si omis : charge automatiquement ceux présents dans results/<real|synthetic>/checkpoints/.")
+                    help="un ou plusieurs checkpoints Phase 1 (ex. lstm_encoder_phase1.pt patchtst_encoder_phase1.pt "
+                         "cnn1d_encoder_phase1.pt). Si omis : charge automatiquement ceux présents dans "
+                         "results/<real|synthetic>/checkpoints/.")
     ap.add_argument("--hr-max", type=float, default=None,
                     help="FC max fixe en bpm (ex. 190). Si omis : calibrée sur le 99,5e centile du train (recommandé).")
     ap.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
@@ -300,11 +318,19 @@ def main() -> None:
         ckpts = [Path(p) for p in args.encoder_ckpts]
     else:
         ckpt_dir = out / "checkpoints"
-        ckpts = [p for p in [ckpt_dir / "lstm_encoder_phase1.pt", ckpt_dir / "patchtst_encoder_phase1.pt"] if p.exists()]
+        ckpts = [
+            p
+            for p in [
+                ckpt_dir / "lstm_encoder_phase1.pt",
+                ckpt_dir / "patchtst_encoder_phase1.pt",
+                ckpt_dir / "cnn1d_encoder_phase1.pt",
+            ]
+            if p.exists()
+        ]
     if not ckpts:
         raise FileNotFoundError(
             f"Aucun checkpoint trouvé dans {out / 'checkpoints'}. "
-            "Lancez d'abord scripts/04_phase1_lstm.py --arch both."
+            "Lancez d'abord scripts/04_phase1_lstm.py --arch all."
         )
 
     print(f"Device : {DEVICE}" + (f" ({torch.cuda.get_device_name(0)})" if DEVICE.type == "cuda" else ""))

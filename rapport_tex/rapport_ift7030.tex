@@ -1,0 +1,334 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\renewcommand{\textbf}[1]{#1}
+\renewcommand{\bfseries}{\mdseries}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{hyperref}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!60!black,
+    urlcolor=blue!60!black,
+    citecolor=blue!60!black
+}
+
+% Recherche les figures d'abord dans le dossier local images/, puis dans Google Drive
+\graphicspath{{images/}{"G:/Mon Drive/ift7030_resultats_finaux/images/"}}
+
+\newcommand{\todo}[1]{\textcolor{red}{\textbf{[#1]}}}
+
+\title{\textbf{Estimation Non-Invasive du Lactate par Transfer Learning}\\[0.4em]
+\large Validation de la compatibilité des jeux de données, Phase 1 (LSTM vs PatchTST vs CNN 1D) et Phase 2 (Transfert vers le lactate)}
+\author{Équipe 11 : Louis Gindre, Gabriel Labbé, Valentin Joncheray\\
+IFT-7030 — Apprentissage automatique pour le traitement du signal\\
+Université Laval, Automne 2026}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+% ==============================================================================
+\section{Contexte et objectif}
+% ==============================================================================
+
+Le lactate sanguin est un métabolite produit par les muscles lors de l'effort physique, dont la concentration augmente nettement lorsque l'intensité sollicite la filière anaérobie. En cyclisme, il constitue un indicateur physiologique de référence pour quantifier la fatigue métabolique d'un athlète et calibrer précisément ses zones d'entraînement. Sa mesure demeure toutefois invasive, coûteuse et difficile à réaliser sur le terrain : elle repose sur des prélèvements sanguins répétés (généralement en laboratoire), ce qui rend les jeux de données annotés particulièrement rares. Dans ce contexte, nous cherchons à déterminer s'il est possible d'estimer de manière non invasive la concentration de lactate uniquement à partir de signaux courants (puissance mécanique et fréquence cardiaque), en exploitant l'apprentissage par transfert.
+
+Notre approche d'apprentissage par transfert repose sur deux phases :
+\begin{itemize}
+    \item \textbf{Phase 1 (pré-entraînement) :} un encodeur séquentiel (LSTM, PatchTST ou CNN 1D causal dilaté) est entraîné sur le jeu \emph{GoldenCheetah} (\texttt{ajto/GoldenCheetah}, 9 athlètes, 95\,712 fenêtres de 300\,s à 1\,Hz) pour prédire la fréquence cardiaque $\mathrm{HR}(t)$ (bpm) via une tête de régression MLP.
+    \item \textbf{Phase 2 (transfert) :} l'encodeur pré-entraîné est transféré sur le jeu cible \emph{Kaggle Cycling [La]} (3 séances, 134 mesures réelles de lactate sanguin à raison d'un prélèvement par minute) pour estimer la concentration de lactate (mmol/L).
+\end{itemize}
+
+Pour éviter toute fuite de données liée à l'interpolation à 1\,Hz du jeu Kaggle (qui gonflerait artificiellement l'effectif de 134 à 7\,921 cibles quasi dupliquées), seuls les instants réels de prélèvement sanguin sont retenus comme cibles (Figure~\ref{fig:detection-prelevements}).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.92\textwidth]{detection_prelevements.png}
+    \caption{Détection des instants réels de prélèvement de lactate (1 mesure par minute) sur le jeu Kaggle Cycling [La], afin d'évaluer exclusivement sur des mesures non interpolées.}
+    \label{fig:detection-prelevements}
+\end{figure}
+
+Avant d'engager la Phase 2, nous avons vérifié expérimentalement la compatibilité entre les distributions source et cible à l'aide de la similarité cosinus sur les fenêtres de puissance de 300\,s aplaties en vecteurs, complétée par un classifieur de domaine et une mesure de couverture.
+
+% ==============================================================================
+\section{Validation de la compatibilité entre les jeux de données}
+% ==============================================================================
+
+\subsection{Protocole d'évaluation}
+
+Chaque fenêtre de 300\,s est aplatie en un vecteur $\mathbf{x} \in \mathbb{R}^{300}$. Comme toutes les puissances sont positives, le cosinus moyen en niveau de puissance est mécaniquement élevé. Nous évaluons donc systématiquement quatre indicateurs complémentaires :
+\begin{enumerate}
+    \item la similarité cosinus au \textbf{plus proche voisin (PPV)} en \textbf{puissance normalisée ($P/P_{90}$)} (sensible au niveau relatif d'effort) et en \textbf{forme z-normalisée} par fenêtre (sensible uniquement à la dynamique temporelle) ;
+    \item une \textbf{référence interne réaliste} : la similarité \texttt{GC $\to$ GC (autre athlète)}, qui correspond exactement à la généralisation attendue en Phase 1 (\emph{leave-one-athlete-out}) ;
+    \item l'\textbf{AUC d'un classifieur de domaine} (régression logistique sur indicateurs de fenêtre : $0{,}5 =$ domaines indiscernables, $1{,}0 =$ domaines parfaitement séparés, objectif $< 0{,}80$) ;
+    \item la \textbf{couverture}, définie comme la proportion de fenêtres Kaggle dont le couple (puissance moyenne, écart-type) tombe dans l'enveloppe $P_1\text{--}P_{99}$ de GoldenCheetah (objectif $\ge 90\,\%$).
+\end{enumerate}
+
+\subsection{Prétraitement et alignement des domaines}
+
+Les deux jeux diffèrent par leur contexte d'acquisition : GoldenCheetah regroupe des sorties d'entraînement en extérieur chez 9 athlètes de niveaux hétérogènes, tandis que Kaggle [La] provient d'un protocole incrémental en laboratoire comportant des phases de récupération et de prélèvement sanguin à $0\,\mathrm{W}$. Afin d'aligner les distributions source et cible sans fuite de données, nous avons appliqué trois choix méthodologiques :
+\begin{enumerate}
+    \item \textbf{Conservation des phases de repos (\texttt{max\_zero\_frac} $= 0{,}9$) :} les fenêtres de récupération active ou de pause (tant que la fréquence cardiaque reste valide) sont conservées dans GoldenCheetah afin de couvrir les phases de repos et de prélèvement du protocole Kaggle.
+    \item \textbf{Normalisation de la puissance par athlète ($P / P_{90}$) :} chaque fenêtre est divisée par le 90\textsuperscript{e} centile de la puissance moyenne des fenêtres actives de l'athlète (estimation de sa puissance de référence), ce qui aligne les niveaux d'effort entre athlètes et entre jeux de données.
+    \item \textbf{Augmentation de données ciblée en Phase 1 (\texttt{--augment}) :} durant le pré-entraînement sur GoldenCheetah, une légère variation d'échelle ($\times [0{,}85,\,1{,}15]$) et des pauses courtes aléatoires à $0\,\mathrm{W}$ (20--60\,s) sont injectées en entraînement pour préparer l'encodeur aux protocoles par paliers.
+\end{enumerate}
+
+\subsection{Résultats de compatibilité}
+
+Le Tableau~\ref{tab:compat-resultats} et la Figure~\ref{fig:compat-resultats} synthétisent la compatibilité mesurée entre GoldenCheetah et Kaggle [La] dans cette configuration ($P/P_{90}$, $\le 90\,\%$ de zéros).
+
+\begin{table}[H]
+\centering
+\caption{Compatibilité entre GoldenCheetah et Kaggle [La] après normalisation par athlète ($P/P_{90}$) et conservation des fenêtres de repos ($\le 90\,\%$ de zéros).}
+\label{tab:compat-resultats}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Indicateur} & \textbf{Résultat} & \textbf{Statut} \\
+\midrule
+Cosinus PPV niveau (Kaggle $\to$ GC) & \textbf{0,901 (méd. 0,966)} & Validé \\
+\quad \emph{Référence niveau (GC $\to$ autre athlète)} & \emph{0,948} & --- \\
+Cosinus PPV forme z-norm. (Kaggle $\to$ GC) & \textbf{0,777 (méd. 0,917)} & Validé \\
+\quad \emph{Référence forme (GC $\to$ autre athlète)} & \emph{0,630} & --- \\
+AUC classifieur de domaine ($0{,}5 =$ idéal ; $< 0{,}80$) & \textbf{0,681} & Validé \\
+Couverture enveloppe $P_1\text{--}P_{99}$ de GC ($\ge 90\,\%$) & 79\,\% & Non validé \\
+\midrule
+\textbf{Critères validés} & \multicolumn{2}{c}{\textbf{3/4}} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Ces résultats valident \textbf{3 critères sur 4} et confirment la pertinence du transfert :
+\begin{itemize}
+    \item \textbf{Alignement de domaine net :} l'AUC du classifieur de domaine s'établit à $0{,}681$ ($< 0{,}80$), confirmant un fort recouvrement entre les fenêtres GoldenCheetah et Kaggle une fois exprimées en puissance relative $P/P_{90}$.
+    \item \textbf{Similarité cosinus validée sur les deux représentations :} en niveau relatif ($P/P_{90}$), \texttt{Kaggle $\to$ GC} atteint $0{,}901$ (médiane $0{,}966$, très proche de la référence inter-athlètes de $0{,}948$). En forme z-normalisée, il atteint $0{,}777$ (médiane $0{,}917$), dépassant la référence GoldenCheetah ($0{,}630$) : les dynamiques d'effort de Kaggle sont donc très bien couvertes par le pré-entraînement.
+    \item \textbf{Interprétation de la couverture ($79\,\%$) :} la conservation des fenêtres de repos intègre bien les faibles puissances dans GoldenCheetah (bas gauche du nuage), mais la normalisation $P/P_{90}$ met en évidence un sous-ensemble d'environ $20\,\%$ de fenêtres Kaggle à \emph{très forte variabilité relative} ($\sigma / P_{90} \in [0{,}65,\,0{,}80]$), correspondant aux transitions instantanées du protocole de laboratoire (passages brusques de $0\,\mathrm{W}$ ou $100\,\mathrm{W}$ à $1{,}5 \times P_{90}$). Ce décalage résiduel justifie pleinement l'utilisation de l'augmentation de données en Phase 1 et du fine-tuning en Phase 2.
+\end{itemize}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{etape1_compatibilite_apres.png}
+    \caption{Distributions de puissance normalisée ($P/P_{90}$), nuage (moyenne, écart-type) et similarité cosinus au plus proche voisin entre GoldenCheetah et Kaggle [La].}
+    \label{fig:compat-resultats}
+\end{figure}
+
+% ==============================================================================
+\section{Phase 1 : Pré-entraînement des encodeurs sur GoldenCheetah}
+% ==============================================================================
+
+\subsection{Architectures et protocole}
+
+L'architecture de Phase 1 suit le schéma proposé avec trois encodeurs comparés à tête de régression identique :
+\[
+\text{Puissance } (300\,\mathrm{s}, 1\,\mathrm{Hz})
+\longrightarrow \text{Encodeur (LSTM, PatchTST ou CNN 1D)}
+\longrightarrow \text{MLPHead (BN, ReLU, Dropout)}
+\longrightarrow \widehat{\mathrm{HR}}(t)\ (\mathrm{bpm}).
+\]
+\begin{itemize}
+    \item \textbf{LSTM (61\,121 paramètres : 50\,560 encodeur + 10\,561 tête) :} 2 couches récurrentes ($h = 64$) + \texttt{LayerNorm}, capturant séquentiellement la dynamique temporelle.
+    \item \textbf{PatchTST (80\,513 paramètres : 69\,952 encodeur + 10\,561 tête) :} découpage en patchs de 15\,s (pas 10\,s) suivi de 2 couches Transformer (4 têtes d'attention globale, $d_{\text{model}} = 64$).
+    \item \textbf{CNN 1D causal dilaté (98\,049 paramètres : 87\,488 encodeur + 10\,561 tête) :} 2 blocs résiduels de type TCN/ResNet-1D composés chacun de deux convolutions 1D \emph{causales} (padding uniquement à gauche, noyau $k = 7$, dilatations exponentielles $1, 2, 4, 8$, \texttt{BatchNorm1d}, \texttt{GELU}, \texttt{Dropout}) suivis d'une \texttt{LayerNorm}. La causalité garantit que la représentation finale $z_{t}$ agrège strictement l'historique d'effort jusqu'à l'instant $t$ sans fuite future ni effet de bord à droite.
+\end{itemize}
+Les modèles sont évalués en validation croisée \emph{leave-one-athlete-out} sur les 7 athlètes testables de GoldenCheetah (95\,712 fenêtres au total, dont 77\,019 évaluées), avec normalisation par athlète calculée exclusivement sur les 20\,\% premières sorties chronologiques (jamais évaluées) et arrêt précoce sur un sous-ensemble de validation interne groupé par sortie.
+
+\subsection{Résultats (GoldenCheetah, 7 athlètes)}
+
+\begin{table}[H]
+\centering
+\caption{Performances de Phase 1 (prédiction de $\mathrm{HR}(t)$ en bpm, \emph{leave-one-athlete-out} sur GoldenCheetah, 7 athlètes).}
+\label{tab:phase1-lstm}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Modèle} & \textbf{Paramètres} & \textbf{MAE (bpm)} & \textbf{RMSE (bpm)} & \textbf{Pearson $r$} \\
+\midrule
+Baseline moyenne & --- & $15{,}216 \pm 4{,}832$ & $18{,}507 \pm 5{,}631$ & --- \\
+Baseline Ridge (13 indicateurs) & --- & $10{,}691 \pm 3{,}097$ & $13{,}165 \pm 3{,}670$ & $0{,}747 \pm 0{,}140$ \\
+PatchTST + MLPHead (Phase 1) & 80\,513 & $10{,}565 \pm 3{,}134$ & $13{,}057 \pm 3{,}598$ & $0{,}731 \pm 0{,}129$ \\
+\textbf{LSTM + MLPHead (Phase 1)} & \textbf{61\,121} & $\mathbf{10{,}346 \pm 3{,}011}$ & $\mathbf{12{,}746 \pm 3{,}564}$ & $\mathbf{0{,}758 \pm 0{,}117}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Les deux architectures profondes surpassent la baseline Ridge en MAE et RMSE (Tableau~\ref{tab:phase1-lstm}). Le LSTM (plus compact : 61\,121 paramètres contre 80\,513 pour PatchTST) obtient les meilleurs résultats sur l'ensemble des trois métriques. Les courbes d'apprentissage par pli sont présentées à la Figure~\ref{fig:phase1-courbes}.
+
+\begin{figure}[H]
+    \centering
+    \begin{subfigure}[b]{0.49\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{phase1_lstm_courbes.png}
+        \caption{Encodeur LSTM + MLPHead}
+        \label{fig:phase1-lstm}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[b]{0.49\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{phase1_patchtst_courbes.png}
+        \caption{Encodeur PatchTST + MLPHead}
+        \label{fig:phase1-patchtst}
+    \end{subfigure}
+    \caption{Courbes d'entraînement et de validation en Phase 1 sur GoldenCheetah (\emph{leave-one-athlete-out}, 7 athlètes).}
+    \label{fig:phase1-courbes}
+\end{figure}
+
+% ==============================================================================
+\section{Phase 2 : Transfert vers le lactate et injection du contexte cardiaque}
+% ==============================================================================
+
+En Phase 2, les encodeurs pré-entraînés (LSTM, PatchTST et CNN 1D) sont transférés sur le jeu cible \emph{Kaggle Cycling [La]} (134 vraies mesures, validation croisée \emph{leave-one-session-out} sur 3 séances, moyennée sur 3 graines). Nous évaluons l'apport de l'injection directe de la fréquence cardiaque réelle normalisée ($\%\,\mathrm{FC}_{\max}$), du vecteur One-Hot des 5 zones cardiaques (Z1--Z5) et d'indicateurs causaux de fatigue longue (15--20\,min) dans la tête MLP finale.
+
+\begin{table}[H]
+\centering
+\caption{Performances de Phase 2 (prédiction du lactate en mmol/L, \emph{leave-one-session-out} sur Kaggle [La], 3 graines).}
+\label{tab:phase2-lactate}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Modèle} & \textbf{MAE (mmol/L)} & \textbf{RMSE (mmol/L)} & \textbf{Pearson $r$} \\
+\midrule
+Baseline moyenne & $2{,}983$ & $3{,}423$ & --- \\
+Baseline Ridge (puissance seule) & $2{,}207$ & $\mathbf{2{,}599}$ & $0{,}534$ \\
+\midrule
+PatchTST gelé (puissance seule) & $2{,}500 \pm 0{,}049$ & $3{,}007 \pm 0{,}041$ & $0{,}627$ \\
+PatchTST gelé + FC \& Zones Z1--Z5 & $2{,}442 \pm 0{,}118$ & $2{,}948 \pm 0{,}109$ & $0{,}633$ \\
+PatchTST fine-tuné + FC \& Zones Z1--Z5 & $2{,}641 \pm 0{,}078$ & $3{,}192 \pm 0{,}086$ & $0{,}699$ \\
+PatchTST fine-tuné + FC \& Fatigue longue & $2{,}511 \pm 0{,}074$ & $2{,}995 \pm 0{,}096$ & $0{,}827$ \\
+\midrule
+LSTM gelé (puissance seule) & $2{,}301 \pm 0{,}002$ & $2{,}877 \pm 0{,}014$ & $0{,}658$ \\
+\textbf{LSTM gelé + FC \& Zones Z1--Z5} & $\mathbf{2{,}179 \pm 0{,}014}$ & $2{,}748 \pm 0{,}028$ & $0{,}687$ \\
+LSTM fine-tuné + FC \& Zones Z1--Z5 & $2{,}183 \pm 0{,}008$ & $2{,}679 \pm 0{,}022$ & $0{,}713$ \\
+\textbf{LSTM fine-tuné + FC \& Fatigue longue} & $2{,}286 \pm 0{,}055$ & $2{,}734 \pm 0{,}079$ & $\mathbf{0{,}886}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.95\textwidth]{phase2_comparatif_barres.png}
+    \caption{Comparatif des architectures et configurations en Phase 2 sur Kaggle Cycling [La] (\emph{leave-one-session-out}, 3 graines).}
+    \label{fig:phase2-barres}
+\end{figure}
+
+Quatre enseignements majeurs ressortent du Tableau~\ref{tab:phase2-lactate} et des Figures~\ref{fig:phase2-barres} et~\ref{fig:phase2-seances} :
+\begin{enumerate}
+    \item \textbf{Apport du contexte cardiaque :} l'injection de la FC réelle et des zones Z1--Z5 améliore systématiquement les deux architectures et permet au LSTM (\texttt{lstm\_gele\_puissance\_fc}, $\mathrm{MAE} = 2{,}179 \pm 0{,}014\,\mathrm{mmol/L}$) de battre la baseline Ridge ($2{,}207\,\mathrm{mmol/L}$).
+    \item \textbf{Apport décisif de la mémoire longue (fatigue anaérobie 15--20\,min) :} l'ajout des 3 indicateurs causaux de charge cumulée fait bondir la corrélation de Pearson moyenne de $0{,}534$ (Ridge) et $0{,}713$ (LSTM+FC) à $\mathbf{0{,}886}$ ($r = 0{,}919$ sur \texttt{day1}, $r = 0{,}921$ sur \texttt{day2} avec $\mathrm{MAE} = 1{,}496\,\mathrm{mmol/L}$, et $r = 0{,}817$ sur \texttt{day3}), tout en corrigeant l'erreur au repos en début de séance.
+    \item \textbf{Supériorité et stabilité du LSTM sur petit jeu cible :} le LSTM surpasse PatchTST dans toutes les configurations en Phase 2, avec une variance entre graines nettement plus faible.
+    \item \textbf{Limite identifiée sur \texttt{day3} :} cette séance comporte des sprints maximaux à $778\,\mathrm{W}$ et un plateau à $10\text{--}11\,\mathrm{mmol/L}$ jamais rencontrés dans \texttt{day1}+\texttt{day2} (max $350\text{--}596\,\mathrm{W}$). Le modèle avec mémoire longue capture fidèlement la forme de la cinétique ($r = 0{,}82\text{--}0{,}83$), mais sous-estime l'amplitude absolue par manque d'exemples similaires en entraînement (Figure~\ref{fig:phase2-day3}).
+\end{enumerate}
+
+\begin{figure}[H]
+    \centering
+    \begin{subfigure}[b]{0.88\textwidth}
+        \centering
+        \includegraphics[width=\textwidth,height=0.25\textheight,keepaspectratio]{phase2_train_autres_test_day1.png}
+        \caption{Test sur \texttt{day1} (entraînement sur \texttt{day2} + \texttt{day3})}
+        \label{fig:phase2-day1}
+    \end{subfigure}
+    \vspace{0.3em}
+    \begin{subfigure}[b]{0.88\textwidth}
+        \centering
+        \includegraphics[width=\textwidth,height=0.25\textheight,keepaspectratio]{phase2_train_autres_test_day2.png}
+        \caption{Test sur \texttt{day2} (entraînement sur \texttt{day1} + \texttt{day3})}
+        \label{fig:phase2-day2}
+    \end{subfigure}
+    \vspace{0.3em}
+    \begin{subfigure}[b]{0.88\textwidth}
+        \centering
+        \includegraphics[width=\textwidth,height=0.25\textheight,keepaspectratio]{phase2_train_autres_test_day3.png}
+        \caption{Test sur \texttt{day3} (entraînement sur \texttt{day1} + \texttt{day2} — séance hors distribution avec sprints à $778\,\mathrm{W}$)}
+        \label{fig:phase2-day3}
+    \end{subfigure}
+    \caption{Prédictions temporelles du lactate sanguin en validation croisée \emph{leave-one-session-out} sur les trois séances de Kaggle Cycling [La].}
+    \label{fig:phase2-seances}
+\end{figure}
+
+\subsection{Étude comparative avec un encodeur CNN 1D (banc d'essai synthétique)}
+
+Afin de tester l'apport d'une troisième famille architecturale (convolutionnelle locale et multi-échelle face à la récurrence du LSTM et à l'attention globale de PatchTST), nous avons entraîné et comparé bout en bout les trois encodeurs (LSTM, PatchTST et CNN 1D causal dilaté) sur le banc d'essai synthétique du projet (Phase 1 : 4 athlètes testables, 3\,066 fenêtres, 15 époques ; Phase 2 : 3 séances, 134 mesures réelles simulées, 3 graines).
+
+\begin{table}[H]
+\centering
+\caption{Comparatif des trois encodeurs sur le banc d'essai synthétique — Phase 1 (prédiction de $\mathrm{HR}(t)$ en bpm, \emph{leave-one-athlete-out}, 4 athlètes).}
+\label{tab:comparatif-synthetique-p1}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Modèle (Phase 1)} & \textbf{Paramètres} & \textbf{MAE (bpm)} & \textbf{RMSE (bpm)} & \textbf{Pearson $r$} \\
+\midrule
+LSTM + MLPHead & 61\,121 & $8{,}173 \pm 2{,}762$ & $9{,}787 \pm 2{,}660$ & $\mathbf{0{,}980 \pm 0{,}001}$ \\
+PatchTST + MLPHead & 80\,513 & $\mathbf{7{,}077 \pm 0{,}852}$ & $9{,}765 \pm 1{,}688$ & $0{,}967 \pm 0{,}006$ \\
+CNN 1D + MLPHead & 98\,049 & $8{,}094 \pm 2{,}560$ & $\mathbf{9{,}729 \pm 2{,}678}$ & $0{,}974 \pm 0{,}007$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.72\textwidth]{phase1_cnn1d_courbes.png}
+    \caption{Courbes de perte de validation par pli en Phase 1 pour l'encodeur CNN 1D causal dilaté (banc d'essai synthétique, 4 athlètes).}
+    \label{fig:phase1-cnn1d}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Comparatif Phase 2 sur le banc d'essai synthétique (prédiction du lactate en mmol/L, \emph{leave-one-session-out}, 3 graines) : toutes les variantes CNN 1D face aux meilleures configurations LSTM et PatchTST.}
+\label{tab:comparatif-synthetique-p2}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Modèle (Phase 2)} & \textbf{MAE (mmol/L)} & \textbf{RMSE (mmol/L)} & \textbf{Pearson $r$} \\
+\midrule
+\textbf{LSTM fine-tuné + FC \& Fatigue longue} & $\mathbf{0{,}270 \pm 0{,}013}$ & $\mathbf{0{,}341 \pm 0{,}016}$ & $\mathbf{0{,}907}$ \\
+PatchTST fine-tuné + FC \& Fatigue longue & $0{,}311 \pm 0{,}010$ & $0{,}390 \pm 0{,}013$ & $0{,}890$ \\
+\midrule
+CNN 1D gelé (puissance seule) & $0{,}514 \pm 0{,}005$ & $0{,}634 \pm 0{,}006$ & $0{,}586$ \\
+CNN 1D gelé + FC \& Zones Z1--Z5 & $0{,}512 \pm 0{,}007$ & $0{,}625 \pm 0{,}004$ & $0{,}600$ \\
+CNN 1D fine-tuné + FC \& Zones Z1--Z5 & $0{,}555 \pm 0{,}007$ & $0{,}679 \pm 0{,}012$ & $0{,}616$ \\
+CNN 1D fine-tuné + FC \& Fatigue longue & $0{,}330 \pm 0{,}031$ & $0{,}409 \pm 0{,}039$ & $0{,}870$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.95\textwidth]{phase2_comparatif_barres_cnn1d.png}
+    \caption{Comparatif en barres des 12 configurations (LSTM, PatchTST et CNN 1D) en Phase 2 sur le banc d'essai synthétique (\emph{leave-one-session-out}, 3 graines).}
+    \label{fig:phase2-barres-cnn1d}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.92\textwidth]{phase2_train_autres_test_day3_cnn1d.png}
+    \caption{Prédictions temporelles comparées des meilleurs modèles LSTM, PatchTST et CNN 1D sur la séance \texttt{day3} (banc d'essai synthétique).}
+    \label{fig:phase2-day3-cnn1d}
+\end{figure}
+
+L'analyse conjointe des Tableaux~\ref{tab:comparatif-synthetique-p1}--\ref{tab:comparatif-synthetique-p2} et des Figures~\ref{fig:phase1-cnn1d}--\ref{fig:phase2-day3-cnn1d} met en évidence trois différences clés :
+\begin{enumerate}
+    \item \textbf{Compétitivité en Phase 1 :} grâce à ses convolutions causales dilatées, le CNN 1D obtient la meilleure RMSE moyenne ($9{,}729\,\mathrm{bpm}$, devant PatchTST à $9{,}765$ et LSTM à $9{,}787$) et converge rapidement sur chaque pli (Figure~\ref{fig:phase1-cnn1d}).
+    \item \textbf{Sensibilité au fine-tuning sans contexte long :} en Phase 2, le fine-tuning du CNN 1D sans indicateurs de fatigue longue dégrade légèrement la MAE ($0{,}512 \to 0{,}555\,\mathrm{mmol/L}$), confirmant qu'avec 98\,049 paramètres, l'encodeur sur-apprend plus facilement sur 85--98 exemples que le LSTM plus compact (61\,121 paramètres).
+    \item \textbf{Synergie avec la mémoire longue :} dès que les indicateurs causaux de fatigue longue (15--20\,min) sont injectés, le CNN 1D rattrape fortement l'écart ($\mathrm{MAE} = 0{,}330\,\mathrm{mmol/L}$, $r = 0{,}870$) et obtient même la meilleure erreur sur la séance \texttt{day3} ($\mathrm{MAE} = 0{,}220\,\mathrm{mmol/L}$ contre $0{,}246$ pour LSTM et $0{,}254$ pour PatchTST, Figure~\ref{fig:phase2-day3-cnn1d}). Néanmoins, le LSTM reste le meilleur compromis global en transfert sur petit jeu cible ($\mathrm{MAE} = 0{,}270\,\mathrm{mmol/L}$, $r = 0{,}907$, variance inter-graines plus faible).
+\end{enumerate}
+
+% ==============================================================================
+\section{Conclusion et perspectives}
+% ==============================================================================
+
+Ce projet valide la pertinence de l'apprentissage par transfert (Phase 1 sur GoldenCheetah $\to$ Phase 2 sur Kaggle [La]) pour l'estimation non invasive du lactate sanguin. Le principal facteur limitant de la MAE globale ($2{,}18\,\mathrm{mmol/L}$) demeure la taille réduite du jeu cible (134 vraies mesures sur 3 séances d'un seul sujet, dont une séance hors distribution à $778\,\mathrm{W}$).
+
+Néanmoins, plusieurs signaux confirment le fort potentiel de l'approche avec davantage de données cliniques :
+\begin{itemize}
+    \item sur les séances dont les intensités se recoupent (\texttt{day1} et \texttt{day2}), la MAE descend déjà à \textbf{1,28--1,50\,mmol/L} avec une corrélation $r = \mathbf{0{,}92}$ ;
+    \item sur l'ensemble des 3 séances, la dynamique métabolique est fidèlement suivie ($r = \mathbf{0{,}886}$ contre $0{,}534$ pour la baseline Ridge) ;
+    \item les ablations complémentaires confirment que l'augmentation de données temporelles (\emph{Time Warping}, \emph{Magnitude Scaling}, \emph{Jittering}) améliore l'architecture la plus sensible au manque de données (PatchTST : $2{,}44 \to 2{,}32\,\mathrm{mmol/L}$), et qu'une calibration courte en début de séance (10\,min + embargo strict de 5\,min) abaisse la MAE sur \texttt{day3} de $3{,}91$ à $3{,}12\,\mathrm{mmol/L}$.
+\end{itemize}
+
+À terme, la collecte de séances supplémentaires couvrant des profils de sprints variés chez plusieurs athlètes — ou la génération de tests d'effort synthétiques par réseaux génératifs conditionnels (cGAN), suivant les travaux récents d'Andrea Zignoli — permettrait d'exploiter pleinement cet espace latent et de réduire encore l'erreur absolue.
+
+\end{document}

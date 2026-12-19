@@ -167,3 +167,42 @@ def test_features_shape_and_ewma():
 def test_metrics_constant_prediction_has_nan_pearson():
     m = regression_metrics([1, 2, 3, 4], [2.5, 2.5, 2.5, 2.5])
     assert np.isnan(m["Pearson_r"]) and m["MAE"] == 1.0
+
+
+# ----------------------------- Modèle CNN 1D -----------------------------
+def test_cnn1d_phase1_and_phase2_roundtrip(tmp_path):
+    import torch
+    from lactate_tl.models import (
+        CNN1DEncoder,
+        HRZoneFeatureExtractor,
+        LactateTransferModel,
+        Phase1CNN1DHRModel,
+        load_phase1_encoder,
+    )
+
+    torch.manual_seed(0)
+    x = torch.randn(4, 300)
+    model = Phase1CNN1DHRModel(d_model=32, num_layers=2, kernel_size=7, head_hidden=32)
+    y = model(x)
+    assert y.shape == (4,)
+
+    # Vérifie la causalité : modifier le futur (t > 100) ne change pas la sortie à t <= 100
+    enc = model.encoder.eval()
+    x_mod = x.clone()
+    x_mod[:, 101:] += 5.0
+    with torch.no_grad():
+        h1 = enc(x)
+        h2 = enc(x_mod)
+    assert h1.shape == (4, 300, 32)
+    torch.testing.assert_close(h1[:, :101, :], h2[:, :101, :])
+
+    # Sauvegarde / rechargement de l'encodeur + transfert Phase 2
+    ckpt = tmp_path / "cnn1d_encoder_phase1.pt"
+    model.save_encoder(ckpt)
+    loaded_enc, d_model, arch = load_phase1_encoder(ckpt)
+    assert arch == "cnn1d" and d_model == 32 and isinstance(loaded_enc, CNN1DEncoder)
+
+    hr_pct, hr_zones = HRZoneFeatureExtractor()(torch.tensor([120.0, 145.0, 165.0, 180.0]), hr_max=190.0)
+    p2 = LactateTransferModel(loaded_enc, latent_dim=d_model, freeze_encoder=True, use_hr_context=True)
+    la_pred = p2(x, hr_pct, hr_zones)
+    assert la_pred.shape == (4,)

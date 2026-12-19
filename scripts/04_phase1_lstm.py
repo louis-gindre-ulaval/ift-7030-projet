@@ -40,7 +40,7 @@ import torch.nn as nn
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from lactate_tl import load_config  # noqa: E402
 from lactate_tl.metrics import regression_metrics  # noqa: E402
-from lactate_tl.models import Phase1HRModel, Phase1TransformerHRModel  # noqa: E402
+from lactate_tl.models import Phase1CNN1DHRModel, Phase1HRModel, Phase1TransformerHRModel  # noqa: E402
 from lactate_tl.pipeline import get_gc_windows, normalize_gc, results_dir  # noqa: E402
 from lactate_tl.splits import gc_athlete_folds  # noqa: E402
 
@@ -163,6 +163,15 @@ def build_phase1_model(arch: str, args: argparse.Namespace, seq_len: int) -> nn.
             head_hidden=args.head_hidden,
             pooling=args.pooling,
         )
+    if arch == "cnn1d":
+        return Phase1CNN1DHRModel(
+            d_model=args.hidden_size,
+            num_layers=args.num_layers,
+            kernel_size=args.cnn_kernel_size,
+            dropout=args.dropout,
+            head_hidden=args.head_hidden,
+            pooling=args.pooling,
+        )
     raise ValueError(f"Architecture inconnue : {arch}")
 
 
@@ -230,7 +239,7 @@ def train_one_model(
     return model, history
 
 
-def plot_curves(histories: dict[str, list[dict]], out_path: Path) -> None:
+def plot_curves(histories: dict[str, list[dict]], out_path: Path, arch: str = "lstm") -> None:
     import matplotlib
 
     matplotlib.use("Agg")
@@ -240,7 +249,7 @@ def plot_curves(histories: dict[str, list[dict]], out_path: Path) -> None:
     for name, hist in histories.items():
         eps = [h["epoch"] for h in hist]
         ax.plot(eps, [h["val_loss"] for h in hist], label=f"{name[:10]} (val)", alpha=0.8)
-    ax.set(title="Phase 1 LSTM — Perte de validation par pli (SmoothL1 sur FC normalisée)",
+    ax.set(title=f"Phase 1 {arch.upper()} — Perte de validation par pli (SmoothL1 sur FC normalisée)",
            xlabel="Époque", ylabel="Val loss")
     ax.grid(alpha=0.3)
     ax.legend(fontsize=7, ncol=2)
@@ -254,16 +263,17 @@ def plot_curves(histories: dict[str, list[dict]], out_path: Path) -> None:
 # --------------------------------------------------------------------------------------
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--arch", choices=["lstm", "patchtst", "both"], default="lstm",
-                    help="architecture d'encodeur à entraîner (lstm, patchtst ou both pour comparer)")
+    ap.add_argument("--arch", choices=["lstm", "patchtst", "cnn1d", "both", "all"], default="lstm",
+                    help="architecture d'encodeur à entraîner (lstm, patchtst, cnn1d, both=lstm+patchtst, all=les 3)")
     ap.add_argument("--synthetic", action="store_true", help="utilise data/synthetic/goldencheetah")
     ap.add_argument("--download", action="store_true", help="télécharge ajto/GoldenCheetah si absent")
-    ap.add_argument("--hidden-size", type=int, default=64, help="hidden_size (LSTM) ou d_model (PatchTST)")
-    ap.add_argument("--num-layers", type=int, default=2)
+    ap.add_argument("--hidden-size", type=int, default=64, help="hidden_size (LSTM) ou d_model (PatchTST/CNN 1D)")
+    ap.add_argument("--num-layers", type=int, default=2, help="couches LSTM/Transformer ou blocs résiduels CNN 1D")
     ap.add_argument("--bidirectional", action="store_true")
     ap.add_argument("--nhead", type=int, default=4, help="nombre de têtes d'attention (PatchTST)")
     ap.add_argument("--patch-len", type=int, default=15, help="longueur d'un patch en secondes (PatchTST)")
     ap.add_argument("--patch-stride", type=int, default=10, help="pas entre deux patchs en secondes (PatchTST)")
+    ap.add_argument("--cnn-kernel-size", type=int, default=7, help="taille du noyau convolutionnel 1D (CNN 1D)")
     ap.add_argument("--head-hidden", type=int, default=64)
     ap.add_argument("--pooling", choices=["last", "last_mean"], default="last_mean")
     ap.add_argument("--dropout", type=float, default=0.2)
@@ -302,7 +312,12 @@ def main() -> None:
     print(f"GoldenCheetah : {len(gcw)} fenêtres ({len(np.unique(gcw.groups))} athlètes), "
           f"{len(folds)} athlètes testables en leave-one-athlete-out.\n")
 
-    arches = ["lstm", "patchtst"] if args.arch == "both" else [args.arch]
+    if args.arch == "both":
+        arches = ["lstm", "patchtst"]
+    elif args.arch == "all":
+        arches = ["lstm", "patchtst", "cnn1d"]
+    else:
+        arches = [args.arch]
     all_summaries = {}
     t_all = time.time()
 
@@ -331,7 +346,7 @@ def main() -> None:
 
         df_folds = pd.DataFrame(rows)
         df_folds.to_csv(out / f"phase1_{arch}_par_athlete.csv", index=False)
-        plot_curves(histories, out / f"phase1_{arch}_courbes.png")
+        plot_curves(histories, out / f"phase1_{arch}_courbes.png", arch=arch)
 
         summary = {
             "MAE_mean": df_folds["MAE"].mean(),

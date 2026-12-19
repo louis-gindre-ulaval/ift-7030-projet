@@ -15,6 +15,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .cnn1d import CNN1DEncoder
 from .lstm import LSTMEncoder
 from .transformer import PatchTSTEncoder
 
@@ -207,13 +208,15 @@ class LactateTransferModel(nn.Module):
 
 
 def load_phase1_encoder(ckpt_path: str | Path, device: str | torch.device = "cpu") -> tuple[nn.Module, int, str]:
-    """Charge un encodeur pré-entraîné de Phase 1 (LSTM ou PatchTST) depuis son checkpoint."""
+    """Charge un encodeur pré-entraîné de Phase 1 (LSTM, PatchTST ou CNN 1D) depuis son checkpoint."""
     payload = torch.load(ckpt_path, map_location="cpu", weights_only=True)
     arch = payload.get("arch", "lstm")
     if arch == "lstm":
         enc = LSTMEncoder(**payload["encoder_config"])
     elif arch == "patchtst":
         enc = PatchTSTEncoder(**payload["encoder_config"])
+    elif arch == "cnn1d":
+        enc = CNN1DEncoder(**payload["encoder_config"])
     else:
         raise ValueError(f"Architecture inconnue dans le checkpoint : {arch}")
     enc.load_state_dict(payload["encoder"])

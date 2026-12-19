@@ -210,4 +210,19 @@ Quatre enseignements majeurs ressortent :
     \item \textbf{Limite identifiée sur \texttt{day3} :} cette séance comporte des sprints maximaux à $778\,\mathrm{W}$ et un plateau à $10\text{--}11\,\mathrm{mmol/L}$ jamais rencontrés dans \texttt{day1}+\texttt{day2} (max $350\text{--}596\,\mathrm{W}$). Le modèle avec mémoire longue capture fidèlement la forme de la cinétique ($r = 0{,}82\text{--}0{,}83$), mais sous-estime l'amplitude absolue par manque d'exemples similaires en entraînement.
 \end{enumerate}
 
+% ==============================================================================
+\section{Conclusion et perspectives}
+% ==============================================================================
+
+Ce projet valide la pertinence de l'apprentissage par transfert (Phase 1 sur GoldenCheetah $\to$ Phase 2 sur Kaggle [La]) pour l'estimation non invasive du lactate sanguin. Le principal facteur limitant de la MAE globale ($2{,}18\,\mathrm{mmol/L}$) demeure la taille réduite du jeu cible (134 vraies mesures sur 3 séances d'un seul sujet, dont une séance hors distribution à $778\,\mathrm{W}$).
+
+Néanmoins, plusieurs signaux confirment le fort potentiel de l'approche avec davantage de données cliniques :
+\begin{itemize}
+    \item sur les séances dont les intensités se recoupent (\texttt{day1} et \texttt{day2}), la MAE descend déjà à \textbf{1,28--1,50\,mmol/L} avec une corrélation $r = \mathbf{0{,}92}$ ;
+    \item sur l'ensemble des 3 séances, la dynamique métabolique est fidèlement suivie ($r = \mathbf{0{,}886}$ contre $0{,}534$ pour la baseline Ridge) ;
+    \item les ablations complémentaires confirment que l'augmentation de données temporelles (\emph{Time Warping}, \emph{Magnitude Scaling}, \emph{Jittering}) améliore l'architecture la plus sensible au manque de données (PatchTST : $2{,}44 \to 2{,}32\,\mathrm{mmol/L}$), et qu'une calibration courte en début de séance (10\,min + embargo strict de 5\,min) abaisse la MAE sur \texttt{day3} de $3{,}91$ à $3{,}12\,\mathrm{mmol/L}$.
+\end{itemize}
+
+À terme, la collecte de séances supplémentaires couvrant des profils de sprints variés chez plusieurs athlètes — ou la génération de tests d'effort synthétiques par réseaux génératifs conditionnels (cGAN), suivant les travaux récents d'Andrea Zignoli — permettrait d'exploiter pleinement cet espace latent et de réduire encore l'erreur absolue.
+
 \end{document}
