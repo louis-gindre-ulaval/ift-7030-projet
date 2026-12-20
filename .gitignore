@@ -2,6 +2,12 @@ data/raw/
 data/processed/
 data/synthetic/
 results/synthetic/
+results/validation/
+*.csv
+*.parquet
+*.npz
+*.pt
+*.pth
 __pycache__/
 *.pyc
 .ipynb_checkpoints/

@@ -32,7 +32,8 @@ def get_kaggle(cfg: dict, synthetic: bool = False, label_mode: str | None = None
 def get_gc_windows(cfg: dict, synthetic: bool = False, rebuild: bool = False) -> gc.GCWindows:
     _, gdir, tag = data_dirs(cfg, synthetic)
     w, g = cfg["window"], cfg["goldencheetah"]
-    cache = cfg["paths"]["processed_dir"] / f"gc_windows_{tag}_L{w['length_s']}_S{w['gc_stride_s']}_{w['hr_target']}.npz"
+    zf_tag = f"_Z{int(round(g['max_zero_frac'] * 100))}" if g["max_zero_frac"] != 0.5 else ""
+    cache = cfg["paths"]["processed_dir"] / f"gc_windows_{tag}_L{w['length_s']}_S{w['gc_stride_s']}_{w['hr_target']}{zf_tag}.npz"
     if cache.exists() and not rebuild:
         z = np.load(cache, allow_pickle=False)
         return gc.GCWindows(X=z["X"], y_bpm=z["y_bpm"], groups=z["groups"], ride=z["ride"], t_end=z["t_end"])
