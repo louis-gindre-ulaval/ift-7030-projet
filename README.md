@@ -33,7 +33,7 @@ python scripts/05_phase2_lactate_hr.py
 All settings live in [`configs/default.yaml`](configs/default.yaml);
 results go to `results/real/`.
 
-<arch> options: lstm, patchtst, cnn1d, all.
+`<arch>` options: lstm, patchtst, cnn1d, all.
 
 | Script | Output |
 |---|---|
